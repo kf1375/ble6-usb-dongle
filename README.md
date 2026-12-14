@@ -1,4 +1,4 @@
-# BLE 6 USB Dongle
+# BLE 6.0 USB Dongle
 
 A compact nRF54LM20A USB dongle for Bluetooth LE Channel Sounding and Periodic Advertising with Responses (PAwR) development. The 44 × 22.2 mm four-layer board combines native USB, an RP-SMA antenna jack, UART and a Tag-Connect SWD interface.
 
