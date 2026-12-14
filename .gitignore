@@ -1,0 +1,11 @@
+.history/
+*.kicad_prl
+*-backups/
+~*.lck
+_autosave-*
+*.rpt
+__pycache__/
+.DS_Store
+*.db-journal
+*.db-wal
+*.db-shm

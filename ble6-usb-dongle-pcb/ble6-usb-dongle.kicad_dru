@@ -1,0 +1,10 @@
+(version 1)
+(rule "RF feed width"
+ (condition "A.Type == 'Track' && A.NetName == '/RF'")
+ (constraint track_width (min 0.300mm) (opt 0.300mm) (max 0.300mm)))
+(rule "USB data widths"
+ (condition "A.Type == 'Track' && A.hasNetclass('USB90')")
+ (constraint track_width (min 0.237mm) (opt 0.237mm) (max 0.344mm)))
+(rule "USB pair minimum copper spacing between traces"
+ (condition "A.Type == 'Track' && B.Type == 'Track' && A.hasNetclass('USB90') && B.hasNetclass('USB90')")
+ (constraint clearance (min 0.1629mm)))
