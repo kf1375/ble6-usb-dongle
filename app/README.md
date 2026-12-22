@@ -32,15 +32,17 @@ When multiple probes are connected, specify the intended probe with
 Connect the DK debugger USB port. The DK build uses the SDK's HCI UART
 transport on UART20 with 1 Mbaud, 8N1 and RTS/CTS. The DK routes TX, RX,
 RTS and CTS to P1.04 through P1.07 respectively. Keep the VCOM port free
-of serial terminals.
+of serial terminals. On the tested PCA10156, UART20 uses VCOM1. Enable
+hardware flow control for VCOM1 in the DK board controller settings
+(`vcom1-hwfc`). With this routing disabled, HCI commands can time out.
 
 ```sh
 west flash -d "$APP/build_dk"
-ls -l /dev/serial/by-id/
-sudo btattach -B /dev/ttyACM0 -P h4 -S 1000000
+nrfutil device list
+sudo btattach -B /dev/ttyACM1 -P h4 -S 1000000
 ```
 
-Replace `/dev/ttyACM0` with the DK's UART20 VCOM device. Leave `btattach`
+Replace `/dev/ttyACM1` with the port marked `vcom: 1` for your DK. Leave `btattach`
 running and use another terminal for BlueZ. Stop it with Ctrl+C to detach.
 This exercises the BLE controller and host integration. The debugger bridge
 cannot test native USB enumeration, USB throughput or the custom RF circuit.
