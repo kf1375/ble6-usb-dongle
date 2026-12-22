@@ -9,3 +9,6 @@ __pycache__/
 *.db-journal
 *.db-wal
 *.db-shm
+
+# Local NCS build outputs
+/app/build*/

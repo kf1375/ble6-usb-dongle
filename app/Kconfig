@@ -1,0 +1,15 @@
+mainmenu "BLE 6 USB dongle"
+
+source "Kconfig.zephyr"
+
+if USBD_BT_HCI
+
+config DONGLE_USB_VID
+	hex "USB vendor ID (development placeholder, replace before distribution)"
+	default 0xffff
+
+config DONGLE_USB_PID
+	hex "USB product ID"
+	default 0x5406
+
+endif

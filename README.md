@@ -10,6 +10,12 @@ A compact nRF54LM20A USB dongle for Bluetooth LE Channel Sounding and Periodic A
 | Fabrication | [Gerbers and drills](pcb/ble6-usb-dongle-gerbers.zip) · [Bill of materials](pcb/BOM.csv) |
 | Enclosure | [Assembly guide](mechanical/README.md) · [Base](mechanical/Base.3mf) · [Lid](mechanical/Lid.3mf) · [STEP assembly](mechanical/Fit.step) |
 
+## Firmware
+
+[Phase 1 firmware and Linux instructions](app/README.md) use nRF Connect SDK v3.4.3.
+The PCB presents a standard USB Bluetooth LE controller. The nRF54L15 DK test build
+uses HCI UART through the onboard debugger and requires Linux `btattach`.
+
 ## Assembly
 
 Leave J4 unpopulated for the closed case. For USB power, fit U4 and leave JP1 open. Disconnect USB before applying regulated 3.3 V through J4.
@@ -18,4 +24,4 @@ Leave J4 unpopulated for the closed case. For USB power, fit U4 and leave JP1 op
 |:---:|:---:|
 | ![Board in the printed base](mechanical/Tray-fit.png) | ![Assembled dongle](mechanical/Assembly.png) |
 
-**Prototype status** — Hardware files only. Firmware, RF matching and physical enclosure fit still require validation. Review the [fabrication notes](pcb/README.md#before-fabrication) before ordering.
+**Prototype status** — Both firmware targets have been built. USB enumeration, radio performance, RF matching and physical enclosure fit still require hardware validation. Review the [fabrication notes](pcb/README.md#before-fabrication) before ordering.
