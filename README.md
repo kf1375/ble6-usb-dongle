@@ -6,9 +6,9 @@ A compact nRF54LM20A USB dongle for Bluetooth LE Channel Sounding and Periodic A
 
 | Hardware | Files |
 |---|---|
-| PCB | [KiCad 10 project](ble6-usb-dongle-pcb/ble6-usb-dongle.kicad_pro) · [Schematic](ble6-usb-dongle-pcb/ble6-usb-dongle.kicad_sch) · [Design notes](ble6-usb-dongle-pcb/README.md) |
-| Fabrication | [Gerbers and drills](ble6-usb-dongle-pcb/ble6-usb-dongle-gerbers.zip) · [Bill of materials](ble6-usb-dongle-pcb/BOM.csv) |
-| Enclosure | [Assembly guide](ble6-usb-dongle-case/README.md) · [Base](ble6-usb-dongle-case/Base.3mf) · [Lid](ble6-usb-dongle-case/Lid.3mf) · [STEP assembly](ble6-usb-dongle-case/Fit.step) |
+| PCB | [KiCad 10 project](pcb/ble6-usb-dongle.kicad_pro) · [Schematic](pcb/ble6-usb-dongle.kicad_sch) · [Design notes](pcb/README.md) |
+| Fabrication | [Gerbers and drills](pcb/ble6-usb-dongle-gerbers.zip) · [Bill of materials](pcb/BOM.csv) |
+| Enclosure | [Assembly guide](mechanical/README.md) · [Base](mechanical/Base.3mf) · [Lid](mechanical/Lid.3mf) · [STEP assembly](mechanical/Fit.step) |
 
 ## Assembly
 
@@ -16,6 +16,6 @@ Leave J4 unpopulated for the closed case. For USB power, fit U4 and leave JP1 op
 
 | PCB seated in the base | Closed enclosure |
 |:---:|:---:|
-| ![Board in the printed base](ble6-usb-dongle-case/Tray-fit.png) | ![Assembled dongle](ble6-usb-dongle-case/Assembly.png) |
+| ![Board in the printed base](mechanical/Tray-fit.png) | ![Assembled dongle](mechanical/Assembly.png) |
 
-**Prototype status** — Hardware files only. Firmware, RF matching and physical enclosure fit still require validation. Review the [fabrication notes](ble6-usb-dongle-pcb/README.md#before-fabrication) before ordering.
+**Prototype status** — Hardware files only. Firmware, RF matching and physical enclosure fit still require validation. Review the [fabrication notes](pcb/README.md#before-fabrication) before ordering.
