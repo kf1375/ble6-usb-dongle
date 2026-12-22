@@ -1,0 +1,6 @@
+board:
+  name: ble6_dongle
+  full_name: BLE 6 USB Dongle
+  vendor: xennic
+  socs:
+    - name: nrf54lm20a

@@ -1,0 +1,9 @@
+identifier: ble6_dongle/nrf54lm20a/cpuapp
+name: BLE 6 USB Dongle
+type: mcu
+arch: arm
+toolchain: [zephyr, gnuarmemb]
+sysbuild: true
+ram: 511
+flash: 2036
+supported: [gpio, ble, usbd]
