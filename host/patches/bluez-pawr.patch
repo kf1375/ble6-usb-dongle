@@ -468,10 +468,10 @@ index d7b878f..b6ddc12 100644
  
 diff --git a/src/pawr.c b/src/pawr.c
 new file mode 100644
-index 0000000..ff5549d
+index 0000000..64b8e75
 --- /dev/null
 +++ b/src/pawr.c
-@@ -0,0 +1,657 @@
+@@ -0,0 +1,710 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +#ifdef HAVE_CONFIG_H
 +#include <config.h>
@@ -494,7 +494,7 @@ index 0000000..ff5549d
 +#include "log.h"
 +#include "pawr.h"
 +
-+/* Schober RFC 20261222140718.653612, patches 4 and 7. */
++/* Schober RFC v2 20261223124020.355308, patches 3 and 6. */
 +#define BTPROTO_PA 9
 +#define BT_PA_PARAMS 23
 +#define BT_PA_ADV_DATA 24
@@ -538,7 +538,10 @@ index 0000000..ff5549d
 +struct session {
 +	struct btd_adapter *adapter;
 +	int fd;
-+	guint watch;
++	guint watch, writable;
++	/* At most one outstanding request per subevent. */
++	uint8_t pending[128];
++	unsigned int head, pending_count;
 +	const char *state;
 +	bool receiver, repeat, past;
 +	uint8_t count, slots, subevent, slot;
@@ -569,6 +572,8 @@ index 0000000..ff5549d
 +
 +static void reset(struct session *s)
 +{
++	if (s->writable)
++		g_source_remove(s->writable);
 +	if (s->watch)
 +		g_source_remove(s->watch);
 +	if (s->fd >= 0)
@@ -580,15 +585,53 @@ index 0000000..ff5549d
 +					.state = "stopped" };
 +}
 +
-+static bool transmit(struct session *s, const uint8_t *bytes, size_t len)
++static int transmit(struct session *s, const uint8_t *bytes, size_t len)
 +{
-+	if (send(s->fd, bytes, len, MSG_DONTWAIT | MSG_NOSIGNAL) < 0) {
-+		s->errors++;
-+		emit(s, "error", 0, 0, errno, NULL, 0);
-+		return false;
++	ssize_t ret;
++
++	do {
++		ret = send(s->fd, bytes, len, MSG_DONTWAIT | MSG_NOSIGNAL);
++	} while (ret < 0 && errno == EINTR);
++
++	if (ret < 0) {
++		int err = errno;
++
++		if (err != EAGAIN) {
++			s->errors++;
++			emit(s, "error", 0, 0, err, NULL, 0);
++		}
++		return -err;
 +	}
 +	s->queued++;
-+	return true;
++	return 0;
++}
++
++/* RFC v2 permits one queued send per socket. Keep the requested order,
++ * using the latest payload when the controller can accept another send.
++ */
++static gboolean flush_requests(gint fd, GIOCondition cond, gpointer data)
++{
++	struct session *s = data;
++
++	if (cond & (G_IO_ERR | G_IO_HUP | G_IO_NVAL)) {
++		s->writable = 0;
++		return G_SOURCE_REMOVE;
++	}
++
++	while (s->pending_count) {
++		struct frame *f = &s->tx[s->pending[s->head]];
++
++		if (transmit(s, f->data, f->len) == -EAGAIN) {
++			if (!s->writable)
++				s->writable = g_unix_fd_add(fd, G_IO_OUT,
++								flush_requests, s);
++			return G_SOURCE_CONTINUE;
++		}
++		s->head = (s->head + 1) % s->count;
++		s->pending_count--;
++	}
++	s->writable = 0;
++	return G_SOURCE_REMOVE;
 +}
 +
 +static void record(struct reception *r, const uint8_t *radio, uint8_t status)
@@ -633,11 +676,20 @@ index 0000000..ff5549d
 +			return;
 +		for (i = 0; i < p[2]; i++) {
 +			uint8_t idx = (p[1] + i) % s->count;
-+			struct frame *frame = &s->tx[idx];
++			unsigned int j;
 +
-+			if (frame->len)
-+				transmit(s, frame->data, frame->len);
++			if (!s->tx[idx].len)
++				continue;
++			for (j = 0; j < s->pending_count; j++)
++				if (s->pending[(s->head + j) % s->count] == idx)
++					break;
++			if (j == s->pending_count) {
++				s->pending[(s->head + j) % s->count] = idx;
++				s->pending_count++;
++			}
 +		}
++		if (!s->writable)
++			flush_requests(s->fd, 0, s);
 +		break;
 +	case BT_PA_RESPONSE_REPORT:
 +		if (len < 4)
@@ -681,7 +733,8 @@ index 0000000..ff5549d
 +			reply[4] = s->slot;
 +			reply[5] = s->reply.len;
 +			memcpy(reply + 6, s->reply.data, s->reply.len);
-+			if (transmit(s, reply, 6 + s->reply.len) && !s->repeat)
++			/* Response event counters expire. Retry on a fresh report. */
++			if (!transmit(s, reply, 6 + s->reply.len) && !s->repeat)
 +				s->reply.len = 0;
 +		}
 +		emit(s, "report", p[6], 0, p[7], p + 9, p[8]);
