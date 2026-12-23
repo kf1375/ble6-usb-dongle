@@ -20,8 +20,9 @@ uses HCI UART through the onboard debugger and requires Linux `btattach`.
 
 The [Linux and BlueZ lab](host/README.md) includes patches and QEMU tests
 for PAwR advertising, direct synchronization and Periodic Advertising Sync
-Transfer (PAST). Both roles have been tested with an nRF54L15 DK and a BLE
-badge. The custom USB dongle still needs hardware testing. Channel Sounding
+Transfer (PAST). Both roles have been tested over the air on an nRF54L15 DK.
+See the [two-controller Linux test](host/peer/README.md) to try both roles.
+The custom USB dongle still needs hardware testing. Channel Sounding
 is outside the current firmware build.
 
 ## Assembly

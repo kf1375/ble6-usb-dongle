@@ -2,7 +2,7 @@
 
 Run this prototype inside an isolated x86-64 QEMU/KVM guest. The host can
 keep its normal kernel and Bluetooth service. The default guest has two
-virtual controllers and no network. Only the optional DK test uses a radio.
+virtual controllers and no network. Only the optional hardware tests use radios.
 
 The Linux base includes [Roland Schober's December 22 PA socket RFC](https://lore-kernel.gnuweeb.org/linux-bluetooth/20261222140718.653612-1-rolandschober1968@gmail.com/)
 applied on top of bluetooth-next. The [local patches](patches/) extend the
@@ -51,8 +51,10 @@ pawr.sync 00:AA:01:00:00:00 public 1 0 direct
 pawr.status
 ```
 
-Wait for `synchronized`. Arm one reply on slot 1, wait for a report,
-then arm repeated replies. Select the advertiser to inspect responses.
+Wait for `synchronized` and a report. Allow one more report between the
+two reply commands. The client shows live events only for the selected
+controller, so switch back to the advertiser while repeated replies are
+active. The [smoke test](guest/smoke) checks the one-shot reply as well.
 
 ```text
 pawr.reply 1 once 010203
@@ -174,12 +176,15 @@ See `bluez/doc/org.bluez.ExperimentalPAwR1.rst` in the prepared lab.
   allows 73 bytes per subevent. The data persists until replaced or stopped.
 - `sync` selects one subevent. Replies use a slot in that subevent.
   Use decimal numbers and unbroken hexadecimal payloads. These are generic
-  test bytes. Badge commands require their own payload encoding.
+  test bytes.
 
-## Optional physical DK test
+## Test with two physical controllers
 
-For the reverse direction, use the [SRAM advertiser](peer/README.md) to test
-the DK as a Linux responder.
+Use a second PAwR-capable DK or USB dongle as the advertiser and the
+first DK as the Linux responder. Follow the [two-controller Linux test](peer/README.md)
+to exchange replies, verify the payloads in bluetoothctl and swap roles.
+
+## Single DK smoke test
 
 With the [firmware](../app/README.md) attached on Fedora, run
 `host/check-controller hci0` from the repository to check command support.
@@ -199,7 +204,7 @@ and checks ordinary advertising. Use `interactive` in place of `radio-test`
 for manual testing. When the guest exits, verify the host VCOM1 path again
 and reattach with `sudo btattach -B /dev/ttyACM1 -P h4 -S 1000000`.
 
-The DK returned real badge responses and accepted the interval and payload
+The DK received over-the-air responses and accepted the interval and payload
 updates. Scanning during a train has worked, but one active discovery
 attempt returned a controller busy error while changing address resolution.
 Stop the train before scanning if this occurs. Physical DK responder tests
