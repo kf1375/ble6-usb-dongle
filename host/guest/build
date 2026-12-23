@@ -1,0 +1,15 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+jobs=${JOBS:-4}
+if [[ ! -f linux/.config ]]; then
+    cp guest.defconfig linux/.config
+fi
+make -C linux olddefconfig
+make -C linux -j"$jobs" bzImage
+(cd bluez; ./bootstrap)
+./configure-bluez
+make -C bluez src/builtin.h
+make -C bluez -j"$jobs" src/bluetoothd client/bluetoothctl emulator/btvirt \
+    tools/btattach tools/mgmt-tester monitor/btmon
+./mkguest smoke radio-test

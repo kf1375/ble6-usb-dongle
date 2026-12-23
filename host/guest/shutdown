@@ -1,0 +1,32 @@
+#!/bin/sh
+# Keep bluetoothd, D-Bus and btattach alive until controller shutdown completes.
+mkdir /tmp/shutting-down 2>/dev/null || exit 0
+echo 'Stopping Bluetooth before guest shutdown'
+for dev in /sys/class/bluetooth/hci[0-9]*; do
+    [ -d "$dev" ] || continue
+    id=${dev##*/}
+    case "$id" in *:*) continue ;; esac
+    call() {
+        dbus-send --system --print-reply --reply-timeout=5000 \
+            --dest=org.bluez "/org/bluez/$id" "$@" >/dev/null
+    }
+    # Stop closes the PA socket. Its HCI teardown runs asynchronously.
+    call org.bluez.ExperimentalPAwR1.Stop || echo "$id: PAwR stop failed" >&2
+    # Wait for the management power transition before tearing down the UART.
+    if call org.freedesktop.DBus.Properties.Set string:org.bluez.Adapter1 \
+            string:Powered variant:boolean:false; then
+        echo "$id powered off"
+    else
+        echo "$id: power off failed, check the controller" >&2
+    fi
+done
+if [ -n "$mon" ] && kill -INT "$mon" 2>/dev/null; then
+    # Let btmon flush the final Command Complete events to the console log.
+    sleep 1
+    if grep -qw controls /proc/cmdline; then
+        grep -E "Min advertising interval:|Max advertising interval:|01 01 00 00 04 03 " /tmp/radio-trace | uniq -c
+        grep -A1 "LE Set Periodic Advertising Subevent Data .*ncmd" /tmp/radio-trace | grep "Status:" | sort | uniq -c
+    fi
+    grep -A5 'Periodic advertising: Disabled' /tmp/radio-trace | tail -6
+fi
+exec /bin/busybox poweroff -f

@@ -1,0 +1,24 @@
+#!/bin/bash
+# Match the DK by J-Link serial, never by its transient USB bus number.
+set -euo pipefail
+shopt -s extglob
+cd "$(dirname "$0")"
+: "${DK_SERIAL:?Set DK_SERIAL to the connected nRF54L15 DK serial from nrfutil device list}"
+for d in /sys/bus/usb/devices/*; do
+    [[ -r $d/serial && -r $d/idVendor ]] || continue
+    [[ $(cat "$d/idVendor") == 1366 ]] || continue
+    serial=$(cat "$d/serial")
+    [[ ${serial##+(0)} == "${DK_SERIAL##+(0)}" ]] || continue
+    for port in "$d":*/tty/ttyACM*; do
+        if [[ -d "$port" ]] && pgrep -af "^([^ ]*/)?btattach .*/dev/${port##*/}( |$)"; then
+            echo "Stop the DK's btattach session before USB passthrough." >&2
+            exit 1
+        fi
+    done
+    printf -v DK_USB '/dev/bus/usb/%03d/%03d' "$(cat "$d/busnum")" "$(cat "$d/devnum")"
+    export DK_USB
+    [[ -w "$DK_USB" ]] || { echo "No write access to $DK_USB" >&2; exit 1; }
+    exec ./vm radio "$@"
+done
+echo 'No matching DK found' >&2
+exit 1

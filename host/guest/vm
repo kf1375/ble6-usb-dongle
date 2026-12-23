@@ -1,0 +1,9 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+opts=()
+if [[ " $* " == *" radio "* ]]; then
+ : "${DK_USB:?set DK_USB to the verified DK usb device path}"
+ opts+=(-device qemu-xhci -device "usb-host,hostdevice=$DK_USB")
+fi
+exec qemu-system-x86_64 -accel kvm -cpu host -smp 2 -m 512 -nic none -nodefaults -display none -serial stdio -no-reboot -kernel linux/arch/x86/boot/bzImage -initrd guest.gz -append "console=ttyS0 panic=1 quiet $*" "${opts[@]}"

@@ -1,0 +1,49 @@
+#!/bin/sh
+# Runs inside the guest. Only generic data, no badge commands.
+set -eu
+reject() {
+    if bluetoothctl "$@"; then
+        echo "Unexpected success: $*" >&2
+        exit 1
+    fi
+}
+bluetoothctl power on
+sleep 1
+reject pawr.interval 80 20
+reject pawr.interval 19
+reject pawr.start 1 160 2 64 63 32 4
+reject pawr.start 1 120 2 64 8 32 4
+bluetoothctl pawr.interval 100
+bluetoothctl pawr.capabilities >/tmp/features
+cat /tmp/features
+grep -q 'Advertiser: yes' /tmp/features
+bluetoothctl pawr.monitor >/tmp/events 2>&1 &
+watcher=$!
+trap 'kill "$watcher" 2>/dev/null || true' EXIT
+sleep 1
+bluetoothctl pawr.start 1 160 2 64 8 32 4 020106
+sleep 1
+bluetoothctl pawr.status |grep 'PAwR advertising'
+reject pawr.interval 200
+reject pawr.data 0 0 4 12 once
+reject pawr.data 0 0 4 12 3
+reject pawr.data 2 0 4 12
+reject pawr.data 0 2 4 12
+bluetoothctl pawr.data 1 0 4 020104
+bluetoothctl pawr.data 0 0 4 020106
+sleep 1
+bluetoothctl pawr.data 0 0 4 aabbcc
+sleep 1
+bluetoothctl pawr.data 0 0 4 112233
+sleep 2
+bluetoothctl pawr.stats >/tmp/stats
+cat /tmp/stats
+grep -q 'SendErrors: .* (0)' /tmp/stats
+grep -Eq 'Queued: .* \([1-9]' /tmp/stats
+bluetoothctl pawr.stats 0 0 |grep 'PAwR.Complete:'
+bluetoothctl pawr.stop
+sleep 1
+grep 'PAwR stopped subevent' /tmp/events
+bluetoothctl pawr.interval 0
+bluetoothctl pawr.capabilities |grep 'MinIntervalMs: .* (0)'
+echo 'PAWR CONTROLS PASSED'

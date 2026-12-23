@@ -1,0 +1,4 @@
+#!/bin/bash
+set -e
+cd "$(dirname "$0")"/bluez
+CPPFLAGS="-I$PWD/../deps/usr/include" LDFLAGS="-L$PWD/../deps/usr/lib64" ./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var --disable-systemd --disable-udev --disable-cups --disable-obex --disable-manpages --enable-testing --enable-experimental --enable-deprecated

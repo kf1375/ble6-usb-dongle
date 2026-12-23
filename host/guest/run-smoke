@@ -1,0 +1,10 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+./mkguest smoke radio-test
+for test in direct past; do
+    timeout 80 ./vm smoke "$test" > "$test.log" 2>&1
+    grep -E 'PAwR |string "|PAWR TEST' "$test.log" |tail -15
+    grep -q 'PAWR TEST PASSED' "$test.log"
+    if grep -Eq 'BUG:|WARNING:|Kernel panic|Oops:' "$test.log"; then exit 1; fi
+done
