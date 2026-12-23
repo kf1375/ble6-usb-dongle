@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+"""Print J-Link Commander input for the PAwR lab image. Does not access hardware."""
+from pathlib import Path
+import struct
+import sys
+
+image = Path(sys.argv[1]).resolve()
+data = image.read_bytes()
+base, limit = 0x20001000, 0x2003ff00
+sp, pc = struct.unpack_from("<II", data)
+if not (base + len(data) <= sp <= limit and sp % 8 == 0
+        and base <= pc < base + len(data) and pc & 1):
+    sys.exit("Unexpected SRAM image size or reset vectors")
+print(f"""r
+h
+loadbin "{image}", 0x{base:x}
+verifybin "{image}", 0x{base:x}
+w4 0xe000ed08, 0x{base:x}
+wreg MSP, 0x{sp:x}
+setpc 0x{pc - 1:x}
+g""")

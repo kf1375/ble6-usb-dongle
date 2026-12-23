@@ -1,0 +1,17 @@
+/* Keep the Nordic KMU buffer and badge retained memory out of the image. */
+/ {
+	soc {
+		/delete-node/ memory@20000000;
+		nrf_kmu_reserved_push_area: memory@20000000 {
+			compatible = "zephyr,memory-region", "mmio-sram";
+			reg = <0x20000000 0x60>;
+			zephyr,memory-region = "nrf_kmu_reserved_push_area";
+			status = "okay";
+		};
+		cpuapp_sram: memory@20001000 {
+			compatible = "mmio-sram";
+			reg = <0x20001000 0x3ef00>;
+			status = "okay";
+		};
+	};
+};

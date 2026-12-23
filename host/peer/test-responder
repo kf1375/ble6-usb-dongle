@@ -1,0 +1,65 @@
+#!/bin/sh
+# Inside the DK VM, with the SRAM peer already advertising.
+set -eu
+addr=${1:?Supply the lab peer random identity address}
+mode=${2:-direct}
+case "$mode" in direct|past) ;; *) exit 2 ;; esac
+b() { bluetoothctl "$@"; }
+b power on
+sleep 1
+b pawr.monitor > /tmp/peer-events 2>&1 &
+monitor=$!
+cleanup() {
+    b pawr.stop || true
+    kill "$monitor" 2>/dev/null || true
+}
+trap cleanup EXIT
+sleep 1
+if [ "$mode" = past ]; then
+    b --timeout 2 scan le >/tmp/peer-scan || true
+    b info "$addr" | grep PAwR-Lab
+    b --timeout 2 connect "$addr"
+    # Let the initial LE connection parameter update finish before replying.
+    sleep 6
+fi
+b pawr.sync "$addr" random 5 0 "$mode"
+for i in $(seq 1 15); do
+    if grep -q 'PAwR synchronized' /tmp/peer-events; then break; fi
+    sleep 1
+done
+b pawr.status
+grep -E 'PAwR (synchronized|listening|error)' /tmp/peer-events
+# Reports start with a500, then a 32-bit little endian counter and echo.
+sample() {
+    grep -oE 'PAwR report subevent=0 .*status=0 a500[0-9a-f]{14}' /tmp/peer-events |
+        tail -1 | awk '{print $NF}'
+}
+counter() {
+    h=$(echo "$1" | cut -c5-12)
+    [ "${#h}" -eq 8 ] || return 1
+    echo "$h" | awk '{print "0x" substr($0,7,2) substr($0,5,2) substr($0,3,2) substr($0,1,2)}'
+}
+sleep 1
+first=$(sample)
+echo "Initial report $first"
+base=$(counter "$first")
+b pawr.reply 1 once 010203
+sleep 2
+one=$(sample)
+echo "One-shot report $one"
+after=$(counter "$one")
+[ "$((after - base))" -eq 1 ] && [ "${one#????????????}" = 010203 ] || exit 1
+b pawr.reply 1 repeat 040506
+sleep 2
+b pawr.clear
+sleep 1
+many=$(sample)
+echo "Repeat report $many"
+end=$(counter "$many")
+[ "$((end - after))" -ge 2 ] && [ "${many#????????????}" = 040506 ] || exit 1
+lines=$(grep -c 'PAwR report subevent=0' /tmp/peer-events)
+sleep 1
+[ "$(sample)" = "$many" ]
+[ "$(grep -c 'PAwR report subevent=0' /tmp/peer-events)" -gt "$lines" ]
+b pawr.stats
+echo "PAwR $mode radio test passed"
