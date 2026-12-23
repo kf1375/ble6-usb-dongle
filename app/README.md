@@ -4,8 +4,38 @@ The Nordic SoftDevice Controller runs on the radio SoC. Linux and BlueZ handle
 pairing, bonding, GATT and application profiles. This is an LE-only adapter.
 Both builds enable scanning and advertising, six central and two peripheral
 connection slots, 1M/2M/Coded PHYs, 251-byte data length, two extended
-advertising sets and periodic advertising and synchronization. PAwR and
-Channel Sounding are outside this first build.
+advertising sets, periodic advertising and synchronization. Both PAwR
+roles and periodic advertising sync transfer (PAST) are enabled in the
+same image. Channel Sounding remains outside this build.
+
+## Experimental Linux PAwR support
+
+The firmware exposes standard HCI commands. Linux owns all train and
+response state. The PAwR commands below require the local experimental
+Linux and BlueZ patches. Stock BlueZ 5.88 does not provide this menu.
+
+With the patched daemon running, select the intended controller and try
+the following in the patched `bluetoothctl`. This example uses a 200 ms
+train, two subevents and four response slots.
+
+```text
+power on
+pawr.start 1 160 2 64 8 32 4 020106
+pawr.data 0 0 4 020106
+pawr.data 1 0 4 020104
+pawr.status
+pawr.stop
+```
+
+The train continues after the client exits. Stop it explicitly before
+other advertising or switching roles. The example uses generic test
+bytes. A successful command means the daemon accepted the request.
+Check response reports on the advertiser and payloads at the peer to
+verify delivery. The default Nordic advertising buffer allows 73 bytes
+per subevent. The experimental socket supports one train per adapter.
+
+The [Linux lab guide](../host/README.md) covers the VM, responder,
+PAST and patch sources.
 
 ## Build
 

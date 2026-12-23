@@ -12,9 +12,17 @@ A compact nRF54LM20A USB dongle for Bluetooth LE Channel Sounding and Periodic A
 
 ## Firmware
 
-[Phase 1 firmware and Linux instructions](app/README.md) use nRF Connect SDK v3.4.3.
+[Firmware and Linux instructions](app/README.md) use nRF Connect SDK v3.4.3.
 The PCB presents a standard USB Bluetooth LE controller. The nRF54L15 DK test build
 uses HCI UART through the onboard debugger and requires Linux `btattach`.
+
+## Experimental PAwR support on Linux
+
+The [Linux and BlueZ lab](host/README.md) includes patches and QEMU tests
+for PAwR advertising, direct synchronization and Periodic Advertising Sync
+Transfer (PAST). Both roles have been tested with an nRF54L15 DK and a BLE
+badge. The custom USB dongle still needs hardware testing. Channel Sounding
+is outside the current firmware build.
 
 ## Assembly
 
