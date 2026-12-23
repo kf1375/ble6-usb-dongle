@@ -22,7 +22,7 @@ def patches(lab):
     for line in (HERE / "rfc.sha256").read_text().splitlines():
         digest, filename = line.split()
         number = Path(filename).stem
-        mid = f"20261222140718.653612-{number}-rolandschober1968@gmail.com"
+        mid = f"20261223124020.355308-{number}-rolandschober1968@gmail.com"
         for archive in ("https://lore-kernel.gnuweeb.org", "https://lore.kernel.org"):
             try:
                 content = subprocess.check_output([

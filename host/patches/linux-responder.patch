@@ -24,7 +24,7 @@ index a188911..63708a0 100644
  #define HCI_LE_CS			0x40
  #define HCI_LE_CS_HOST			0x80
 diff --git a/include/net/bluetooth/hci_core.h b/include/net/bluetooth/hci_core.h
-index 9d5f146..d0ecf93 100644
+index ae21462..b108276 100644
 --- a/include/net/bluetooth/hci_core.h
 +++ b/include/net/bluetooth/hci_core.h
 @@ -615,6 +615,7 @@ struct hci_dev {
@@ -35,16 +35,14 @@ index 9d5f146..d0ecf93 100644
  	struct list_head	adv_instances;
  	unsigned int		adv_instance_cnt;
  	__u8			cur_adv_instance;
-@@ -983,9 +984,17 @@ static inline int iso_recv(struct hci_dev *hdev, u16 handle,
+@@ -982,9 +983,15 @@ static inline int iso_recv(struct hci_dev *hdev, u16 handle,
  #endif
  
  #if IS_ENABLED(CONFIG_BT_LE)
-+void pa_rx_abort(struct hci_dev *hdev);
 +bool pa_rx_event(struct hci_dev *hdev, u8 event, const u8 *p, size_t len);
  void pa_recv(struct hci_dev *hdev, u8 handle, u8 type, const void *data,
  	     u16 len);
  #else
-+static inline void pa_rx_abort(struct hci_dev *hdev) {}
 +static inline bool pa_rx_event(struct hci_dev *hdev, u8 event, const u8 *p,
 +			       size_t len)
 +{
@@ -53,7 +51,7 @@ index 9d5f146..d0ecf93 100644
  static inline void pa_recv(struct hci_dev *hdev, u8 handle, u8 type,
  			   const void *data, u16 len)
  {
-@@ -2175,6 +2184,7 @@ void hci_conn_del_sysfs(struct hci_conn *conn);
+@@ -2174,6 +2181,7 @@ void hci_conn_del_sysfs(struct hci_conn *conn);
  #define per_adv_capable(dev) (((dev)->le_features[1] & HCI_LE_PERIODIC_ADV))
  
  /* Periodic Advertising with Responses support */
@@ -62,13 +60,13 @@ index 9d5f146..d0ecf93 100644
  
  /* CIS Master/Slave and BIS support */
 diff --git a/include/net/bluetooth/pa.h b/include/net/bluetooth/pa.h
-index 8d87833..e151fac 100644
+index b7d0ac2..ef162da 100644
 --- a/include/net/bluetooth/pa.h
 +++ b/include/net/bluetooth/pa.h
-@@ -24,6 +24,30 @@ struct sockaddr_pa {
-  * New fields are added at the end of this struct, as for struct
-  * bt_iso_qos_ext: version tells which fields are valid.
-  */
+@@ -17,6 +17,31 @@ struct sockaddr_pa {
+ 	__u8		pa_sid;
+ };
+ 
 +/* Local experimental extension. RX takes {subevent, use_past}.
 + * TRANSFER takes the connected peer's sockaddr_pa. A response send
 + * contains the HCI response parameters after the sync handle.
@@ -93,24 +91,24 @@ index 8d87833..e151fac 100644
 +};
 +
 +#define BT_PA_PARAMS_VERSION_2	0x0002
- #define BT_PA_PARAMS_VERSION_1	0x0001
- 
- struct bt_pa_params {
-@@ -35,6 +59,9 @@ struct bt_pa_params {
- 	__u8	response_slot_delay;	/* 1.25 ms */
++
+ /* BT_PA_PARAMS, in the units of LE Set Periodic Advertising Parameters. With
+  * num_subevents 0 the train is plain periodic advertising, and the other
+  * fields of the subevents are 0. Otherwise it is Periodic Advertising with
+@@ -37,6 +62,8 @@ struct bt_pa_params {
  	__u8	response_slot_spacing;	/* 0.125 ms */
  	__u8	num_response_slots;
-+	__u8	reserved;		/* version 1 tail padding */
+ 	__u8	reserved;
 +	__u32	adv_min_interval;	/* version 2, 0.625 ms */
 +	__u32	adv_max_interval;
  };
  
- /* A train with subevents exchanges messages with its controller.
+ /* A train with subevents exchanges messages with its controller. Without
 diff --git a/net/bluetooth/hci_event.c b/net/bluetooth/hci_event.c
-index d5985d5..679e29a 100644
+index bb616ee..c8bc6c6 100644
 --- a/net/bluetooth/hci_event.c
 +++ b/net/bluetooth/hci_event.c
-@@ -8605,28 +8605,63 @@ static void hci_le_meta_evt(struct hci_dev *hdev, void *data,
+@@ -8610,28 +8610,63 @@ static void hci_le_meta_evt(struct hci_dev *hdev, void *data,
  			    hci_req_complete_t *req_complete,
  			    hci_req_complete_skb_t *req_complete_skb)
  {
@@ -179,7 +177,7 @@ index d5985d5..679e29a 100644
  		return;
  	}
  
-@@ -8636,8 +8671,8 @@ static void hci_le_meta_evt(struct hci_dev *hdev, void *data,
+@@ -8641,8 +8676,8 @@ static void hci_le_meta_evt(struct hci_dev *hdev, void *data,
  	 */
  	if (skb->len > subev->max_len)
  		bt_dev_warn(hdev, "unexpected subevent 0x%2.2x length: %u > %u",
@@ -191,10 +189,10 @@ index d5985d5..679e29a 100644
  		return;
  
 diff --git a/net/bluetooth/hci_sync.c b/net/bluetooth/hci_sync.c
-index 239a94c..50ac775 100644
+index 8d17fa1..7d02f40 100644
 --- a/net/bluetooth/hci_sync.c
 +++ b/net/bluetooth/hci_sync.c
-@@ -3504,6 +3504,8 @@ static u8 hci_update_accept_list_sync(struct hci_dev *hdev)
+@@ -3515,6 +3515,8 @@ static u8 hci_update_accept_list_sync(struct hci_dev *hdev)
  
  done:
  	filter_policy = err ? 0x00 : 0x01;
@@ -203,7 +201,7 @@ index 239a94c..50ac775 100644
  
  	/* Enable address resolution when LL Privacy is enabled. */
  	if (resolve) {
-@@ -5103,6 +5105,13 @@ static int hci_le_set_event_mask_sync(struct hci_dev *hdev)
+@@ -5114,6 +5116,13 @@ static int hci_le_set_event_mask_sync(struct hci_dev *hdev)
  	if (ll_ext_feature_capable(hdev))
  		events[5] |= BIT(2);
  
@@ -217,37 +215,19 @@ index 239a94c..50ac775 100644
  	/* Sent for the train of a PA socket which has subevents */
  	if (pawr_adv_capable(hdev)) {
  		events[4] |= 0x40;	/* LE PA Subevent Data Request */
-@@ -6451,6 +6460,7 @@ int hci_dev_close_sync(struct hci_dev *hdev)
- 
- 	hci_inquiry_cache_flush(hdev);
- 	hci_pend_le_actions_clear(hdev);
-+	pa_rx_abort(hdev);
- 	hci_conn_hash_flush(hdev);
- 	/* Prevent data races on hdev->smp_data or hdev->smp_bredr_data */
- 	smp_unregister(hdev);
-@@ -7372,6 +7382,9 @@ int hci_suspend_sync(struct hci_dev *hdev)
- 		return 0;
- 
- 	/* Mark device as suspended */
-+	hci_dev_lock(hdev);
-+	pa_rx_abort(hdev);
-+	hci_dev_unlock(hdev);
- 	hdev->suspended = true;
- 
- 	/* Pause discovery if not already stopped */
 diff --git a/net/bluetooth/pa.c b/net/bluetooth/pa.c
-index e387d98..fa0b9a5 100644
+index 5cc024b..acb24ab 100644
 --- a/net/bluetooth/pa.c
 +++ b/net/bluetooth/pa.c
-@@ -7,6 +7,7 @@
+@@ -6,6 +6,7 @@
+  * which its controller sends.
   */
  
- #include <linux/module.h>
 +#include <linux/unaligned.h>
+ #include <linux/module.h>
  
  #include <net/bluetooth/bluetooth.h>
- #include <net/bluetooth/hci_core.h>
-@@ -28,6 +29,14 @@ struct pa_pinfo {
+@@ -32,6 +33,14 @@ struct pa_pinfo {
  	__u8			src_type;
  	__u8			sid;
  	struct bt_pa_params	params;
@@ -262,7 +242,7 @@ index e387d98..fa0b9a5 100644
  	__u8			adv_data[HCI_MAX_EXT_AD_LENGTH];
  	__u8			adv_data_len;
  	struct hci_dev		*hdev;	/* From connect() to release() */
-@@ -36,6 +45,364 @@ struct pa_pinfo {
+@@ -46,6 +55,376 @@ struct pa_pinfo {
  
  #define pa_pi(sk) ((struct pa_pinfo *)sk)
  
@@ -342,11 +322,6 @@ index e387d98..fa0b9a5 100644
 +	sk->sk_state_change(sk);
 +	release_sock(sk);
 +	sock_put(sk);
-+}
-+
-+void pa_rx_abort(struct hci_dev *hdev)
-+{
-+	pa_rx_stop(hdev, ENETDOWN);
 +}
 +
 +static int pa_rx_create(struct hci_dev *hdev, void *data)
@@ -614,7 +589,7 @@ index e387d98..fa0b9a5 100644
 +	acl = hci_conn_hash_lookup_le(hdev, &peer.pa_bdaddr,
 +				      peer.pa_bdaddr_type - 1);
 +	adv = hci_find_adv_instance(hdev, PA_INSTANCE);
-+	if (acl && acl->state == BT_CONNECTED && adv && pa_pi(sk)->hcon) {
++	if (acl && acl->state == BT_CONNECTED && adv && pa_pi(sk)->train) {
 +		cp.handle = cpu_to_le16(acl->handle);
 +		cp.adv_handle = adv->handle;
 +		err = hci_send_cmd(hdev, HCI_OP_LE_PAST_SET_INFO,
@@ -624,13 +599,8 @@ index e387d98..fa0b9a5 100644
 +	return err;
 +}
 +
- /* The controller has no train anymore: the next one may be started */
- static void pa_train_free(struct hci_dev *hdev)
- {
-@@ -208,6 +575,14 @@ static void pa_connect_cfm(struct hci_conn *hcon, __u8 status)
- /* Power off, suspend and a controller which is removed end the train */
- static void pa_disconn_cfm(struct hci_conn *hcon, __u8 reason)
- {
++static void pa_disconn_cfm(struct hci_conn *hcon, __u8 reason)
++{
 +	struct hci_dev *hdev = hcon->hdev;
 +
 +	if (hcon->type == LE_LINK && hdev->pa_rx) {
@@ -639,30 +609,25 @@ index e387d98..fa0b9a5 100644
 +		if (pi->acl == hcon && pi->sync == HCI_SYNC_HANDLE_INVALID)
 +			pa_rx_stop(hdev, ENOTCONN);
 +	}
- 	pa_conn_del(hcon, bt_to_errno(reason));
- }
- 
-@@ -258,6 +633,10 @@ void pa_train_abort_sync(struct hci_dev *hdev)
- {
- 	struct hci_conn *hcon;
- 
-+	hci_dev_lock(hdev);
-+	pa_rx_abort(hdev);
-+	hci_dev_unlock(hdev);
++}
 +
- 	if (!hci_dev_test_flag(hdev, HCI_LE_PA_TRAIN))
++static struct hci_cb pa_cb = {
++	.name = "PA",
++	.disconn_cfm = pa_disconn_cfm,
++};
++
+ /* The socket which has the train of a controller, with hdev->lock held */
+ static struct sock *pa_train_sk(struct hci_dev *hdev)
+ {
+@@ -149,6 +528,7 @@ static void pa_train_end(struct hci_dev *hdev, u8 reason, bool remove)
+ 
+ 	hci_dev_lock(hdev);
+ 
++	pa_rx_stop(hdev, bt_to_errno(reason));
+ 	if (!hci_dev_test_flag(hdev, HCI_LE_PA_TRAIN)) {
+ 		hci_dev_unlock(hdev);
  		return;
- 
-@@ -323,7 +702,7 @@ static int pa_start(struct sock *sk, struct hci_dev *hdev)
- 	}
- 
- 	/* One train on a controller, and nothing else which advertises */
--	if (hci_dev_test_flag(hdev, HCI_LE_PA_TRAIN) ||
-+	if (hdev->pa_rx || hci_dev_test_flag(hdev, HCI_LE_PA_TRAIN) ||
- 	    hci_dev_test_flag(hdev, HCI_ADVERTISING) ||
- 	    hdev->adv_instance_cnt || pa_has_big(hdev)) {
- 		err = -EBUSY;
-@@ -346,8 +725,8 @@ static int pa_start(struct sock *sk, struct hci_dev *hdev)
+@@ -255,8 +635,8 @@ static int pa_start_sync(struct hci_dev *hdev, void *data)
  
  	adv = hci_add_per_instance(hdev, PA_INSTANCE, pi->sid,
  				   MGMT_ADV_FLAG_SEC_1M, 0, NULL,
@@ -671,9 +636,18 @@ index e387d98..fa0b9a5 100644
 +				   pi->params.adv_min_interval ?: hdev->le_adv_min_interval,
 +				   pi->params.adv_max_interval ?: hdev->le_adv_max_interval);
  	if (IS_ERR(adv)) {
- 		err = PTR_ERR(adv);
- 		goto del;
-@@ -390,14 +769,12 @@ static int pa_sock_connect(struct socket *sock, struct sockaddr_unsized *addr,
+ 		hci_dev_unlock(hdev);
+ 		return PTR_ERR(adv);
+@@ -382,7 +762,7 @@ static int pa_start(struct sock *sk, struct hci_dev *hdev)
+ 	}
+ 
+ 	/* One train on a controller, and nothing else which advertises */
+-	if (hci_dev_test_flag(hdev, HCI_LE_PA_TRAIN)) {
++	if (hdev->pa_rx || hci_dev_test_flag(hdev, HCI_LE_PA_TRAIN)) {
+ 		err = -EBUSY;
+ 		goto unlock;
+ 	}
+@@ -418,14 +798,12 @@ static int pa_sock_connect(struct socket *sock, struct sockaddr_unsized *addr,
  	struct hci_dev *hdev;
  	int err;
  
@@ -692,7 +666,7 @@ index e387d98..fa0b9a5 100644
  
  	lock_sock(sk);
  
-@@ -412,13 +789,15 @@ static int pa_sock_connect(struct socket *sock, struct sockaddr_unsized *addr,
+@@ -440,13 +818,15 @@ static int pa_sock_connect(struct socket *sock, struct sockaddr_unsized *addr,
  		goto done;
  	}
  
@@ -709,7 +683,7 @@ index e387d98..fa0b9a5 100644
  
  	lock_sock(sk);
  
-@@ -470,16 +849,62 @@ done:
+@@ -498,9 +878,51 @@ done:
  	return err;
  }
  
@@ -755,11 +729,21 @@ index e387d98..fa0b9a5 100644
 +	return 0;
 +}
 +
+ static bool pa_params_valid(const struct bt_pa_params *params)
+ {
+-	if (params->version != BT_PA_PARAMS_VERSION_1 || params->reserved ||
++	if (params->reserved ||
+ 	    params->min_interval < 0x0006 ||
+ 	    params->min_interval > params->max_interval)
+ 		return false;
+@@ -521,14 +943,18 @@ static bool pa_params_valid(const struct bt_pa_params *params)
  static int pa_sock_setsockopt(struct socket *sock, int level, int optname,
  			      sockptr_t optval, unsigned int optlen)
  {
+-	u8 adv_data[HCI_MAX_EXT_AD_LENGTH];
  	struct sock *sk = sock->sk;
  	struct bt_pa_params params;
++	u8 adv_data[HCI_MAX_EXT_AD_LENGTH];
 +	u8 rx[2];
  	int err = 0;
  
@@ -772,7 +756,7 @@ index e387d98..fa0b9a5 100644
  	lock_sock(sk);
  
  	/* The train is started with what was set before connect() */
-@@ -489,8 +914,20 @@ static int pa_sock_setsockopt(struct socket *sock, int level, int optname,
+@@ -538,8 +964,20 @@ static int pa_sock_setsockopt(struct socket *sock, int level, int optname,
  	}
  
  	switch (optname) {
@@ -794,17 +778,15 @@ index e387d98..fa0b9a5 100644
  			err = -EINVAL;
  			break;
  		}
-@@ -500,8 +937,19 @@ static int pa_sock_setsockopt(struct socket *sock, int level, int optname,
+@@ -549,6 +987,18 @@ static int pa_sock_setsockopt(struct socket *sock, int level, int optname,
  		if (err)
  			break;
  
--		if (params.version != BT_PA_PARAMS_VERSION_1 ||
--		    params.min_interval < 0x0006 ||
 +		if (params.version == BT_PA_PARAMS_VERSION_1) {
 +			params.adv_min_interval = 0;
 +			params.adv_max_interval = 0;
 +		} else if (params.version != BT_PA_PARAMS_VERSION_2 ||
-+			   optlen < sizeof(params) || params.reserved ||
++			   optlen < sizeof(params) ||
 +			   params.adv_min_interval < 0x20 ||
 +			   params.adv_min_interval > params.adv_max_interval ||
 +			   params.adv_max_interval > 0xffffff) {
@@ -812,70 +794,76 @@ index e387d98..fa0b9a5 100644
 +			break;
 +		}
 +
-+		if (params.min_interval < 0x0006 ||
- 		    params.min_interval > params.max_interval) {
+ 		if (!pa_params_valid(&params)) {
  			err = -EINVAL;
  			break;
-@@ -545,7 +993,12 @@ done:
- 
- static void pa_send_destroy(struct hci_dev *hdev, void *data, int err)
+@@ -589,6 +1039,10 @@ static void pa_send_destroy(struct hci_dev *hdev, void *data, int err)
  {
--	kfree_skb(data);
-+	struct sk_buff *skb = data;
+ 	struct sk_buff *skb = data;
+ 
 +	u8 code = abs(err);
 +
-+	if (err && skb->sk)
++	if (err && pa_pi(skb->sk)->receiver)
 +		pa_notify(skb->sk, BT_PA_SEND_ERROR, &code, 1);
-+	kfree_skb(skb);
- }
+ 	clear_bit(BT_SK_SUSPEND, &bt_sk(skb->sk)->flags);
  
- /* The data is that of the train the message was sent to: the removal of its
-@@ -645,7 +1098,10 @@ static int pa_sock_sendmsg(struct socket *sock, struct msghdr *msg,
- 		return -ENOTCONN;
- 
- 	/* The parameters are not changed anymore once connect() was called */
--	if (params->num_subevents) {
-+	if (pa_pi(sk)->receiver) {
-+		func = pa_response_sync;
-+		max = 253;
-+	} else if (params->num_subevents) {
- 		func = pa_subevent_data_sync;
- 		max = 1 + HCI_MAX_PER_ADV_SUBEVENT_DATA_LEN;
+ 	/* Wakes up the sender */
+@@ -717,7 +1171,9 @@ static int pa_sock_sendmsg(struct socket *sock, struct msghdr *msg,
+ 		err = -ENOTCONN;
  	} else {
-@@ -663,8 +1119,11 @@ static int pa_sock_sendmsg(struct socket *sock, struct msghdr *msg,
- 	if (IS_ERR(skb))
+ 		num_subevents = pi->params.num_subevents;
+-		if (num_subevents)
++		if (pi->receiver)
++			max = 253;
++		else if (num_subevents)
+ 			max = 1 + HCI_MAX_PER_ADV_SUBEVENT_DATA_LEN;
+ 		else
+ 			max = HCI_MAX_PER_AD_LENGTH;
+@@ -745,7 +1201,14 @@ static int pa_sock_sendmsg(struct socket *sock, struct msghdr *msg,
  		return PTR_ERR(skb);
- 
--	if (params->num_subevents &&
--	    !pa_subevent_data_valid(params, skb->data, skb->len)) {
-+	if (pa_pi(sk)->receiver ?
-+	    (len < 6 || skb->data[5] != len - 6 ||
-+	     skb->data[2] != pa_pi(sk)->subevent) :
-+	    (params->num_subevents &&
-+	     !pa_subevent_data_valid(params, skb->data, skb->len))) {
- 		kfree_skb(skb);
- 		return -EINVAL;
  	}
-@@ -672,7 +1131,7 @@ static int pa_sock_sendmsg(struct socket *sock, struct msghdr *msg,
+ 
+-	if (num_subevents) {
++	if (pi->receiver) {
++		if (len < 6 || skb->data[5] != len - 6 ||
++		    skb->data[2] != pi->subevent) {
++			pa_send_destroy(hdev, skb, -EINVAL);
++			return -EINVAL;
++		}
++		func = pa_response_sync;
++	} else if (num_subevents) {
+ 		if (!pa_subevent_data_valid(&pi->params, skb->data, skb->len)) {
+ 			pa_send_destroy(hdev, skb, -EINVAL);
+ 			return -EINVAL;
+@@ -759,7 +1222,7 @@ static int pa_sock_sendmsg(struct socket *sock, struct msghdr *msg,
  	hci_dev_lock(hdev);
  
  	/* The train may have ended meanwhile */
--	if (pa_pi(sk)->hcon)
-+	if (pa_pi(sk)->hcon || hdev->pa_rx == sk)
+-	if (pi->train)
++	if (pi->train || hdev->pa_rx == sk)
  		err = hci_cmd_sync_queue(hdev, func, skb, pa_send_destroy);
  	else
  		err = -ENOTCONN;
-@@ -700,6 +1159,9 @@ static int pa_sock_release(struct socket *sock)
+@@ -785,7 +1248,7 @@ static int pa_sock_recvmsg(struct socket *sock, struct msghdr *msg,
+ 	num_subevents = pa_pi(sk)->params.num_subevents;
+ 	release_sock(sk);
+ 
+-	if (!num_subevents)
++	if (!num_subevents && !pa_pi(sk)->receiver)
+ 		return -EOPNOTSUPP;
+ 
+ 	return bt_sock_recvmsg(sock, msg, len, flags);
+@@ -803,6 +1266,9 @@ static int pa_sock_release(struct socket *sock)
  	if (hdev) {
  		hci_dev_lock(hdev);
  
 +		if (hdev->pa_rx == sk)
 +			pa_rx_stop(hdev, 0);
 +
- 		/* The train ends with its socket. Its connection is gone
- 		 * already if it ended while the sockets were switched off.
- 		 */
-@@ -786,6 +1248,7 @@ static const struct proto_ops pa_sock_ops = {
+ 		/* The train ends with its socket */
+ 		if (pa_pi(sk)->train)
+ 			pa_train_stop(sk);
+@@ -882,6 +1348,7 @@ static const struct proto_ops pa_sock_ops = {
  	.socketpair	= sock_no_socketpair,
  	.shutdown	= sock_no_shutdown,
  	.setsockopt	= pa_sock_setsockopt,
@@ -883,3 +871,19 @@ index e387d98..fa0b9a5 100644
  };
  
  static const struct net_proto_family pa_sock_family_ops = {
+@@ -919,6 +1386,7 @@ int pa_init(void)
+ 
+ 	BT_INFO("PA socket layer initialized");
+ 
++	hci_register_cb(&pa_cb);
+ 	inited = true;
+ 
+ 	return 0;
+@@ -929,6 +1397,7 @@ int pa_exit(void)
+ 	if (!inited)
+ 		return -EALREADY;
+ 
++	hci_unregister_cb(&pa_cb);
+ 	bt_sock_unregister(BTPROTO_PA);
+ 
+ 	proto_unregister(&pa_proto);
