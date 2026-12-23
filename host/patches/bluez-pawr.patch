@@ -1,0 +1,1142 @@
+diff --git a/Makefile.am b/Makefile.am
+index e7950b6..8aaa870 100644
+--- a/Makefile.am
++++ b/Makefile.am
+@@ -322,7 +322,7 @@ bluetoothd_internal_sources = \
+ 			src/advertising.h src/advertising.c \
+ 			src/agent.h src/agent.c \
+ 			src/error.h src/error.c \
+-			src/adapter.h src/adapter.c \
++			src/adapter.h src/adapter.c src/pawr.h src/pawr.c \
+ 			src/profile.h src/profile.c \
+ 			src/service.h src/service.c \
+ 			src/gatt-client.h src/gatt-client.c \
+diff --git a/client/main.c b/client/main.c
+index 8f1964c..4a627d5 100644
+--- a/client/main.c
++++ b/client/main.c
+@@ -29,6 +29,7 @@
+ #include "src/shared/ad.h"
+ #include "gdbus/gdbus.h"
+ #include "main.h"
++#include "src/pawr.h"
+ #include "print.h"
+ #include "agent.h"
+ #include "gatt.h"
+@@ -973,6 +974,30 @@ static void message_handler(DBusConnection *connection,
+ 	const char *iface = dbus_message_get_interface(message);
+ 	const char *member = dbus_message_get_member(message);
+ 
++	if (!strcmp(iface, PAWR_INTERFACE) && !strcmp(member, "Event")) {
++		uint8_t sub, slot, status, *bytes;
++		const char *kind;
++		int i, len;
++		GString *hex;
++
++		if (!default_ctrl || strcmp(dbus_message_get_path(message),
++				g_dbus_proxy_get_path(default_ctrl->proxy)) ||
++		    !dbus_message_get_args(message, NULL, DBUS_TYPE_STRING, &kind,
++				DBUS_TYPE_BYTE, &sub, DBUS_TYPE_BYTE, &slot,
++				DBUS_TYPE_BYTE, &status, DBUS_TYPE_ARRAY,
++				DBUS_TYPE_BYTE, &bytes, &len, DBUS_TYPE_INVALID))
++			return;
++		hex = g_string_sized_new(len * 2);
++		for (i = 0; i < len; i++)
++			g_string_append_printf(hex, "%02x", bytes[i]);
++		if (!strcmp(kind, "error"))
++			bt_shell_printf("PAwR error %u: %s\n", status, strerror(status));
++		bt_shell_printf("PAwR %s subevent=%u slot=%u status=%u %s\n",
++					kind, sub, slot, status, hex->str);
++		g_string_free(hex, TRUE);
++		return;
++	}
++
+ 	if (!strcmp(member, "Disconnected")) {
+ 		const char *label;
+ 		const char *name;
+@@ -4109,6 +4134,190 @@ static const struct bt_shell_menu bredr_menu = {
+ 	{} },
+ };
+ 
++static void pawr_result(DBusPendingCall *call, void *data)
++{
++	DBusMessage *msg = dbus_pending_call_steal_reply(call);
++	const char *str = NULL;
++	bool failed = !msg || dbus_message_get_type(msg) == DBUS_MESSAGE_TYPE_ERROR;
++
++	DBusMessageIter iter;
++
++	if (!failed && dbus_message_has_signature(msg, "a{sv}")) {
++		dbus_message_iter_init(msg, &iter);
++		print_iter("", "PAwR", &iter);
++		dbus_message_unref(msg);
++		bt_shell_noninteractive_quit(EXIT_SUCCESS);
++		return;
++	}
++	if (msg)
++		dbus_message_get_args(msg, NULL, DBUS_TYPE_STRING, &str,
++							DBUS_TYPE_INVALID);
++	if (failed)
++		bt_shell_printf("PAwR failed: %s\n", str ? str : "No reply");
++	else
++		bt_shell_printf("PAwR %s\n", str ? str : "accepted");
++	if (msg)
++		dbus_message_unref(msg);
++	if (!failed && data)
++		return;
++	bt_shell_noninteractive_quit(failed ? EXIT_FAILURE : EXIT_SUCCESS);
++}
++
++static bool append_pawr_arg(DBusMessageIter *args, char type, const char *arg)
++{
++	uint8_t bytes[251], *ptr = bytes, byte;
++	uint32_t number;
++	DBusMessageIter array;
++	uint16_t word;
++	dbus_bool_t flag;
++	size_t i, n;
++	char *end;
++	unsigned long v;
++
++	switch (type) {
++	case 's':
++		return dbus_message_iter_append_basic(args, DBUS_TYPE_STRING, &arg);
++	case 'h':
++		n = strlen(arg);
++		if (n % 2 || n > sizeof(bytes) * 2)
++			return false;
++		for (i = 0; i < n; i += 2) {
++			int hi = g_ascii_xdigit_value(arg[i]);
++			int lo = g_ascii_xdigit_value(arg[i + 1]);
++
++			if (hi < 0 || lo < 0)
++				return false;
++			bytes[i / 2] = hi * 16 + lo;
++		}
++		return dbus_message_iter_open_container(args, DBUS_TYPE_ARRAY,
++				"y", &array) &&
++			dbus_message_iter_append_fixed_array(&array, DBUS_TYPE_BYTE,
++							&ptr, n / 2) &&
++			dbus_message_iter_close_container(args, &array);
++	case 't':
++		if (strcmp(arg, "public") && strcmp(arg, "random"))
++			return false;
++		byte = !strcmp(arg, "public") ? 1 : 2;
++		return dbus_message_iter_append_basic(args, DBUS_TYPE_BYTE, &byte);
++	case 'r':
++	case 'p':
++		flag = !strcmp(arg, type == 'r' ? "repeat" : "past");
++		if (!flag && strcmp(arg, type == 'r' ? "once" : "direct"))
++			return false;
++		return dbus_message_iter_append_basic(args, DBUS_TYPE_BOOLEAN, &flag);
++	default:
++		errno = 0;
++		v = strtoul(arg, &end, 10);
++		if (!g_ascii_isdigit(*arg) || *end || errno || v > UINT32_MAX)
++			return false;
++		if (type == 'u') {
++			number = v;
++			return dbus_message_iter_append_basic(args, DBUS_TYPE_UINT32,
++								&number);
++		}
++		if (v > (type == 'q' ? 65535 : 255))
++			return false;
++		if (type == 'q') {
++			word = v;
++			return dbus_message_iter_append_basic(args, DBUS_TYPE_UINT16,
++								 &word);
++		}
++		byte = v;
++		return dbus_message_iter_append_basic(args, DBUS_TYPE_BYTE, &byte);
++	}
++}
++
++static void cmd_pawr(int argc, char **argv)
++{
++	static const struct {
++		const char *name, *method, *args;
++	} calls[] = {
++		{ "interval", "SetInterval", "uu" },
++		{ "capabilities", "Capabilities", "" },
++		{ "stats", "Statistics", "" },
++		{ "slot-stats", "SlotStatistics", "yy" },
++		{ "monitor", "Status", "" },
++		{ "start", "Start", "yqyyyyyh" },
++		{ "data", "SetData", "yyyh" },
++		{ "sync", "Synchronize", "styyp" },
++		{ "transfer", "Transfer", "st" },
++		{ "reply", "Reply", "yrh" },
++		{ "clear", "ClearReply", "" },
++		{ "stop", "Stop", "" },
++		{ "status", "Status", "" },
++	};
++	DBusMessage *msg = NULL;
++	DBusMessageIter args;
++	DBusPendingCall *call = NULL;
++	const char *name = strrchr(argv[0], '.');
++	size_t i, j;
++
++	name = name ? name + 1 : argv[0];
++	if (!strcmp(name, "stats") && argc == 3)
++		name = "slot-stats";
++	if (!default_ctrl || !default_ctrl->proxy)
++		goto failed;
++	for (i = 0; i < G_N_ELEMENTS(calls); i++)
++		if (!strcmp(name, calls[i].name))
++			break;
++	if (i == G_N_ELEMENTS(calls))
++		goto failed;
++
++	msg = dbus_message_new_method_call("org.bluez",
++		g_dbus_proxy_get_path(default_ctrl->proxy), PAWR_INTERFACE,
++		calls[i].method);
++	if (!msg)
++		goto failed;
++	dbus_message_iter_init_append(msg, &args);
++	for (j = 0; calls[i].args[j]; j++) {
++		const char *arg = j + 1 < (size_t)argc ? argv[j + 1] : NULL;
++
++		if (!arg && !strcmp(name, "interval") && j == 1)
++			arg = argv[1];
++		if (!arg && !strcmp(name, "start") && j == 7)
++			arg = "";
++		if (!arg || !append_pawr_arg(&args, calls[i].args[j], arg))
++			goto failed;
++	}
++	if ((size_t)argc > j + 1 ||
++	    !dbus_connection_send_with_reply(dbus_conn, msg, &call, 5000) ||
++	    !call || !dbus_pending_call_set_notify(call, pawr_result,
++				GINT_TO_POINTER(!strcmp(name, "monitor")), NULL))
++		goto failed;
++	dbus_pending_call_unref(call);
++	dbus_message_unref(msg);
++	return;
++failed:
++	if (msg)
++		dbus_message_unref(msg);
++	if (call)
++		dbus_pending_call_unref(call);
++	bt_shell_printf("PAwR: check controller, arguments and hex encoding\n");
++	bt_shell_noninteractive_quit(EXIT_FAILURE);
++}
++
++static const struct bt_shell_menu pawr_menu = {
++	.name = "pawr",
++	.desc = "Experimental periodic advertising with responses",
++	.entries = {
++	{ "start", "<sid> <interval> <count> <subinterval> <delay> <spacing> <slots> [ad-hex]",
++		cmd_pawr, "Start a train (HCI timing units)" },
++	{ "interval", "<min-ms> [max-ms]", cmd_pawr, "Set discovery interval before start (0 resets)" },
++	{ "capabilities", NULL, cmd_pawr, "Show controller features and interval settings" },
++	{ "data", "<subevent> <first-slot> <slot-count> <hex>", cmd_pawr, "Set subevent data until replaced or stopped" },
++	{ "monitor", NULL, cmd_pawr, "Follow live PAwR events" },
++	{ "stats", "[subevent] [slot]", cmd_pawr, "Show session or slot statistics" },
++	{ "sync", "<address> <public/random> <sid> <subevent> <direct/past>",
++		cmd_pawr, "Join a train or wait for transfer" },
++	{ "transfer", "<address> <public/random>", cmd_pawr, "Send train timing to LE peer" },
++	{ "reply", "<slot> <once/repeat> <hex>", cmd_pawr, "Arm a response" },
++	{ "clear", NULL, cmd_pawr, "Disarm responses" },
++	{ "status", NULL, cmd_pawr, "Show session state" },
++	{ "stop", NULL, cmd_pawr, "End session" },
++	{ }
++	},
++};
++
+ static const struct bt_shell_menu main_menu = {
+ 	.name = "main",
+ 	.entries = {
+@@ -4248,6 +4457,7 @@ int main(int argc, char *argv[])
+ 	bt_shell_add_submenu(&scan_menu);
+ 	bt_shell_add_submenu(&gatt_menu);
+ 	bt_shell_add_submenu(&le_menu);
++	bt_shell_add_submenu(&pawr_menu);
+ 	bt_shell_add_submenu(&bredr_menu);
+ 	admin_add_submenu();
+ 	player_add_submenu();
+diff --git a/doc/org.bluez.ExperimentalPAwR1.rst b/doc/org.bluez.ExperimentalPAwR1.rst
+new file mode 100644
+index 0000000..ec5863d
+--- /dev/null
++++ b/doc/org.bluez.ExperimentalPAwR1.rst
+@@ -0,0 +1,73 @@
++Experimental PAwR interface
++===========================
++
++Local prototype on /org/bluez/hciN, service org.bluez. Enable bluetoothd
++with -E and --kernel=8268b0a5-0073-4844-8342-88faa9d82204. This interface
++and the responder socket extensions are local proposals. They are unstable.
++One session per adapter belongs to the daemon and survives client exit.
++Clients with access to this interface share the session. Use an isolated bus.
++
++Methods
++-------
++
++* Start(y sid, q interval, y count, y subInterval, y delay, y spacing,
++  y slots, ay announcement). Timing uses HCI units (1.25 ms except
++  spacing in 125 microseconds). Announcement contains encoded AD structures.
++  The kernel starts one nonconnectable LE 1M train. Stop other advertising first.
++* SetData(y subevent, y firstSlot, y slotCount, ay data). Cache data for
++  future controller requests until replaced or stopped. The DK's configured
++  subevent payload limit is 73 bytes.
++* Synchronize(s address, y addressType, y sid, y subevent, b past).
++  Address type is 1 for public or 2 for random. For PAST the address is
++  the connected sender and SID is ignored. Wait for listening before
++  asking the advertiser to Transfer. Otherwise use the advertiser address
++  and SID. Use Stop to cancel a pending sync.
++* Transfer(s address, y addressType). Queue transfer of the local train
++  to a connected LE peer. Check the recipient for successful synchronization.
++* Reply(y slot, b repeat, ay data). Arm a reply in the selected subevent.
++  A one-shot is consumed on the first successful local queue operation.
++  Repeating sends one reply per complete report until ClearReply or Stop.
++* ClearReply() disarms a responder. Stop() ends either role. Status()
++  returns the state as a string. An accepted start is asynchronous.
++
++Signals
++-------
++
++Event(s kind, y subevent, y slot, y status, ay data). State events include
++advertising, listening, synchronized and stopped. Received bytes appear as
++report or response. Status is HCI data status for these and TX status for
++transmit. Error events carry errno in status. A queued send does not
++confirm delivery. Configuration is discarded on socket failure or Stop.
++
++Experimental controls
++---------------------
++
++* SetInterval(u min, u max) sets the extended advertising interval for
++  future trains on this adapter. Both values are milliseconds, 20 through
++  10485000 inclusive, converted to 0.625 ms slots by rounding down. Pass
++  (0, 0) to restore the controller defaults. Settings survive Stop and are
++  lost when bluetoothd removes the interface. Stop the session before changing
++  them. Start continues to specify the periodic interval separately.
++* Capabilities() returns a{sv} on a powered adapter. Advertiser, Responder,
++  PASTSender and PASTReceiver are boolean controller features. AdvertisingSets
++  is the controller set count (byte). MinIntervalMs and MaxIntervalMs are
++  the configured uint32 overrides, zero when unset. Feature flags do not
++  guarantee a particular combination of controller resources or payload size.
++* Statistics() returns a{sv} for the current session. Queued counts accepted
++  socket writes. SendErrors counts immediate and asynchronous send failures.
++  TxReported and TxSkipped count successful and skipped subevent indication
++  reports supplied by the controller. A controller can omit reports when
++  there are no responses. EventGaps counts missing periodic event counters
++  observed by the responder, excluding large backward jumps and duplicates.
++  It cannot identify where a report was lost.
++* SlotStatistics(y subevent, y slot) returns a{sv} for one advertiser slot. Both
++  statistics methods return Complete and Incomplete report counts. RSSI and
++  TxPower are the latest signed int16 dBm readings when available. LastGapMs
++  measures host monotonic time between the last two reports. Counters and
++  times are uint32. Stop or socket failure clears all measurements.
++
++bluetoothctl exposes these methods through pawr.interval MIN [MAX],
++pawr.capabilities, pawr.data SUB FIRST SLOTS HEX and
++pawr.stats [SUB SLOT]. pawr.monitor keeps a standalone client attached
++to the selected adapter's Event signals. The interactive client already
++prints those events.
+diff --git a/src/adapter.c b/src/adapter.c
+index b1ce325..643a0c2 100644
+--- a/src/adapter.c
++++ b/src/adapter.c
+@@ -53,6 +53,7 @@
+ #include "btd.h"
+ #include "sdpd.h"
+ #include "adapter.h"
++#include "pawr.h"
+ #include "device.h"
+ #include "profile.h"
+ #include "dbus-common.h"
+@@ -147,6 +148,12 @@ static const struct mgmt_exp_uuid iso_socket_uuid = {
+ 	.str = "6fbaf188-05e0-496a-9885-d6ddfdb4e03e"
+ };
+ 
++static const struct mgmt_exp_uuid pa_socket_uuid = {
++	.val = { 0x04, 0x22, 0xd8, 0xa9, 0xfa, 0x88, 0x42, 0x83,
++		0x44, 0x48, 0x73, 0x00, 0xa5, 0xb0, 0x68, 0x82 },
++	.str = "8268b0a5-0073-4844-8342-88faa9d82204"
++};
++
+ static DBusConnection *dbus_conn = NULL;
+ 
+ static uint32_t kernel_features = 0;
+@@ -9996,6 +10003,8 @@ static int adapter_register(struct btd_adapter *adapter)
+ 		adapter->is_default = true;
+ 
+ 	adapters = g_slist_append(adapters, adapter);
++	if (btd_opts.experimental && btd_kernel_experimental_enabled(pa_socket_uuid.str))
++		pawr_register(adapter);
+ 
+ 	agent = agent_get(NULL);
+ 	if (agent) {
+@@ -10021,6 +10030,7 @@ static int adapter_register(struct btd_adapter *adapter)
+ 	if (!adapter->database) {
+ 		btd_error(adapter->dev_id,
+ 				"Failed to create GATT database for adapter");
++		pawr_unregister(adapter);
+ 		adapters = g_slist_remove(adapters, adapter);
+ 		return -EINVAL;
+ 	}
+@@ -10090,6 +10100,7 @@ static int adapter_unregister(struct btd_adapter *adapter)
+ {
+ 	DBG("Unregister path: %s", adapter->path);
+ 
++	pawr_unregister(adapter);
+ 	adapters = g_slist_remove(adapters, adapter);
+ 
+ 	if (adapter->is_default && adapters != NULL) {
+@@ -10812,6 +10823,43 @@ static void iso_socket_func(struct btd_adapter *adapter, uint8_t action)
+ 	btd_error(adapter->dev_id, "Failed to set ISO Socket");
+ }
+ 
++static void pa_socket_complete(uint8_t status, uint16_t len,
++				const void *param, void *user_data)
++{
++	struct exp_pending *pending = user_data;
++	struct btd_adapter *adapter = pending->adapter;
++	uint8_t action;
++
++	if (status != 0) {
++		error("Set PA Socket failed with status 0x%02x (%s)",
++						status, mgmt_errstr(status));
++		return;
++	}
++
++	action = btd_kernel_experimental_enabled(pa_socket_uuid.str);
++
++	DBG("PA Socket successfully %s", action ? "set" : "reset");
++
++	if (action)
++		queue_push_tail(adapter->exps, (void *)pa_socket_uuid.val);
++}
++
++static void pa_socket_func(struct btd_adapter *adapter, uint8_t action)
++{
++	struct mgmt_cp_set_exp_feature cp;
++
++	memset(&cp, 0, sizeof(cp));
++	memcpy(cp.uuid, pa_socket_uuid.val, 16);
++	cp.action = action;
++
++	if (exp_mgmt_send(adapter, MGMT_OP_SET_EXP_FEATURE,
++			MGMT_INDEX_NONE, sizeof(cp), &cp,
++			pa_socket_complete))
++		return;
++
++	btd_error(adapter->dev_id, "Failed to set PA Socket");
++}
++
+ static const struct exp_feat {
+ 	uint32_t flag;
+ 	const struct mgmt_exp_uuid *uuid;
+@@ -10826,6 +10874,7 @@ static const struct exp_feat {
+ 	EXP_FEAT(EXP_FEAT_CODEC_OFFLOAD, &codec_offload_uuid,
+ 		codec_offload_func),
+ 	EXP_FEAT(EXP_FEAT_ISO_SOCKET, &iso_socket_uuid, iso_socket_func),
++	EXP_FEAT(EXP_FEAT_PA_SOCKET, &pa_socket_uuid, pa_socket_func),
+ };
+ 
+ static void read_exp_features_complete(uint8_t status, uint16_t length,
+@@ -11582,6 +11631,7 @@ void adapter_cleanup(void)
+ 		struct btd_adapter *adapter = adapters->data;
+ 
+ 		adapter_remove(adapter);
++		pawr_unregister(adapter);
+ 		adapters = g_slist_remove(adapters, adapter);
+ 		btd_adapter_unref(adapter);
+ 	}
+diff --git a/src/adapter.h b/src/adapter.h
+index 63016c8..bc82d84 100644
+--- a/src/adapter.h
++++ b/src/adapter.h
+@@ -276,6 +276,7 @@ bool btd_le_connect_before_pairing(void);
+ bool btd_adapter_has_settings(struct btd_adapter *adapter, uint32_t settings);
+ 
+ enum experimental_features {
++	EXP_FEAT_PA_SOCKET		= 1 << 6,
+ 	EXP_FEAT_DEBUG			= 1 << 0,
+ 	EXP_FEAT_LE_SIMULT_ROLES	= 1 << 1,
+ 	EXP_FEAT_BQR			= 1 << 2,
+diff --git a/src/main.c b/src/main.c
+index d7b878f..b6ddc12 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -800,6 +800,7 @@ static const char *valid_uuids[] = {
+ 	"330859bc-7506-492d-9370-9a6f0614037f",
+ 	"a6695ace-ee7f-4fb9-881a-5fac66c629af",
+ 	"6fbaf188-05e0-496a-9885-d6ddfdb4e03e",
++	"8268b0a5-0073-4844-8342-88faa9d82204",
+ 	"*"
+ };
+ 
+diff --git a/src/pawr.c b/src/pawr.c
+new file mode 100644
+index 0000000..ff5549d
+--- /dev/null
++++ b/src/pawr.c
+@@ -0,0 +1,657 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++#ifdef HAVE_CONFIG_H
++#include <config.h>
++#endif
++#include <errno.h>
++#include <stdbool.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <unistd.h>
++#include <glib.h>
++#include <glib-unix.h>
++#include <dbus/dbus.h>
++#include "gdbus/gdbus.h"
++#include "bluetooth/bluetooth.h"
++#include "bluetooth/mgmt.h"
++#include "bluetooth/sdp.h"
++#include "adapter.h"
++#include "dbus-common.h"
++#include "error.h"
++#include "log.h"
++#include "pawr.h"
++
++/* Schober RFC 20261222140718.653612, patches 4 and 7. */
++#define BTPROTO_PA 9
++#define BT_PA_PARAMS 23
++#define BT_PA_ADV_DATA 24
++#define BT_PA_SUBEVENT_DATA_REQ 1
++#define BT_PA_RESPONSE_REPORT 2
++struct sockaddr_pa {
++	sa_family_t family;
++	bdaddr_t address;
++	uint8_t type, sid;
++};
++struct bt_pa_params {
++	uint16_t version, min, max;
++	uint8_t count, interval, delay, spacing, slots, reserved;
++	uint32_t adv_min, adv_max;
++};
++
++/* Local extensions, see include/net/bluetooth/pa.h. */
++#define BT_PA_RX 25
++#define BT_PA_TRANSFER 26
++#define BT_PA_SYNCED 3
++#define BT_PA_REPORT 4
++#define BT_PA_SEND_ERROR 5
++#define BT_PA_LISTENING 6
++
++#define BT_PA_CAPS 27
++struct bt_pa_caps {
++	uint8_t flags, adv_sets;
++};
++
++struct reception {
++	uint32_t complete, incomplete, gap_ms;
++	int64_t last;
++	int16_t power, rssi;
++};
++
++struct frame {
++	uint8_t data[254];
++	size_t len;
++};
++
++struct session {
++	struct btd_adapter *adapter;
++	int fd;
++	guint watch;
++	const char *state;
++	bool receiver, repeat, past;
++	uint8_t count, slots, subevent, slot;
++	uint32_t adv_min, adv_max;
++	struct frame tx[128], reply;
++	uint32_t queued, errors, sent, missed, gaps;
++	uint16_t counter;
++	bool have_counter;
++	struct reception total;
++	GHashTable *slots_seen;
++};
++
++static void emit(struct session *s, const char *kind, uint8_t sub,
++		uint8_t slot, uint8_t status, const uint8_t *bytes, int len)
++{
++	g_dbus_emit_signal(btd_get_dbus_connection(), adapter_get_path(s->adapter),
++		PAWR_INTERFACE, "Event", DBUS_TYPE_STRING, &kind,
++		DBUS_TYPE_BYTE, &sub, DBUS_TYPE_BYTE, &slot,
++		DBUS_TYPE_BYTE, &status, DBUS_TYPE_ARRAY, DBUS_TYPE_BYTE,
++		&bytes, len, DBUS_TYPE_INVALID);
++}
++
++static void state(struct session *s, const char *name)
++{
++	s->state = name;
++	emit(s, name, 0, 0, 0, NULL, 0);
++}
++
++static void reset(struct session *s)
++{
++	if (s->watch)
++		g_source_remove(s->watch);
++	if (s->fd >= 0)
++		close(s->fd);
++	g_hash_table_remove_all(s->slots_seen);
++	*s = (struct session) { .slots_seen = s->slots_seen,
++					.adv_min = s->adv_min, .adv_max = s->adv_max,
++					.adapter = s->adapter, .fd = -1,
++					.state = "stopped" };
++}
++
++static bool transmit(struct session *s, const uint8_t *bytes, size_t len)
++{
++	if (send(s->fd, bytes, len, MSG_DONTWAIT | MSG_NOSIGNAL) < 0) {
++		s->errors++;
++		emit(s, "error", 0, 0, errno, NULL, 0);
++		return false;
++	}
++	s->queued++;
++	return true;
++}
++
++static void record(struct reception *r, const uint8_t *radio, uint8_t status)
++{
++	int64_t now = g_get_monotonic_time();
++
++	if (status)
++		r->incomplete++;
++	else
++		r->complete++;
++	if (r->last)
++		r->gap_ms = MIN((now - r->last) / 1000, UINT32_MAX);
++	r->last = now;
++	r->power = (int8_t)radio[0];
++	r->rssi = (int8_t)radio[1];
++}
++
++static void observe(struct session *s, uint8_t sub, uint8_t slot,
++				const uint8_t *radio, uint8_t status)
++{
++	gpointer key = GUINT_TO_POINTER((sub << 8) | slot);
++	struct reception *r = g_hash_table_lookup(s->slots_seen, key);
++
++	if (!r) {
++		r = g_new0(struct reception, 1);
++		g_hash_table_insert(s->slots_seen, key, r);
++	}
++	record(r, radio, status);
++	record(&s->total, radio, status);
++}
++
++static void receive(struct session *s, const uint8_t *p, size_t len)
++{
++	uint8_t reply[253], sub, n;
++	unsigned int i;
++
++	if (!len)
++		return;
++	switch (p[0]) {
++	case BT_PA_SUBEVENT_DATA_REQ:
++		if (len != 3 || !s->count || p[1] >= s->count || p[2] > s->count)
++			return;
++		for (i = 0; i < p[2]; i++) {
++			uint8_t idx = (p[1] + i) % s->count;
++			struct frame *frame = &s->tx[idx];
++
++			if (frame->len)
++				transmit(s, frame->data, frame->len);
++		}
++		break;
++	case BT_PA_RESPONSE_REPORT:
++		if (len < 4)
++			return;
++		sub = p[1];
++		if (p[2])
++			s->missed++;
++		else
++			s->sent++;
++		emit(s, "transmit", sub, 0, p[2], NULL, 0);
++		n = p[3];
++		p += 4;
++		len -= 4;
++		while (n--) {
++			if (len < 6 || p[5] > len - 6)
++				return;
++			observe(s, sub, p[3], p, p[4]);
++			emit(s, "response", sub, p[3], p[4], p + 6, p[5]);
++			len -= 6 + p[5];
++			p += 6 + p[5];
++		}
++		break;
++	case BT_PA_REPORT:
++		/* TX power, RSSI, CTE, event counter (LE16), subevent,
++		 * data status, length, data.
++		 */
++		if (len < 9 || p[8] != len - 9 || p[6] != s->subevent)
++			return;
++		if (s->have_counter) {
++			uint16_t delta = (uint16_t)(p[4] | p[5] << 8) - s->counter;
++
++			if (delta > 1 && delta < 0x8000)
++				s->gaps += delta - 1;
++		}
++		s->counter = p[4] | p[5] << 8;
++		s->have_counter = true;
++		observe(s, p[6], 0, p, p[7]);
++		if (!p[7] && s->reply.len) {
++			memcpy(reply, p + 4, 3);
++			reply[3] = p[6];
++			reply[4] = s->slot;
++			reply[5] = s->reply.len;
++			memcpy(reply + 6, s->reply.data, s->reply.len);
++			if (transmit(s, reply, 6 + s->reply.len) && !s->repeat)
++				s->reply.len = 0;
++		}
++		emit(s, "report", p[6], 0, p[7], p + 9, p[8]);
++		break;
++	case BT_PA_LISTENING:
++		state(s, "listening");
++		break;
++	case BT_PA_SYNCED:
++		state(s, "synchronized");
++		break;
++	case BT_PA_SEND_ERROR:
++		s->errors++;
++		if (len == 2)
++			emit(s, "error", 0, 0, p[1], NULL, 0);
++		break;
++	}
++}
++
++static gboolean io_event(gint fd, GIOCondition cond, gpointer data)
++{
++	struct session *s = data;
++	uint8_t buf[256];
++	socklen_t size = sizeof(int);
++	ssize_t ret;
++	int err = 0;
++
++	if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &size) < 0)
++		err = errno;
++	if (err || (cond & (G_IO_ERR | G_IO_HUP | G_IO_NVAL)))
++		goto fail;
++	if (cond & G_IO_OUT) {
++		s->watch = g_unix_fd_add(fd, G_IO_IN | G_IO_ERR | G_IO_HUP,
++						io_event, s);
++		state(s, s->receiver ? "connected" : "advertising");
++		return G_SOURCE_REMOVE;
++	}
++	ret = recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
++	if (ret > 0) {
++		receive(s, buf, ret);
++		return G_SOURCE_CONTINUE;
++	}
++	if (ret < 0 && (errno == EAGAIN || errno == EINTR))
++		return G_SOURCE_CONTINUE;
++	err = ret < 0 ? errno : ENOTCONN;
++fail:
++	s->watch = 0;
++	reset(s);
++	emit(s, "error", 0, 0, err ? err : ENOTCONN, NULL, 0);
++	state(s, "stopped");
++	return G_SOURCE_REMOVE;
++}
++
++static int open_pa(struct session *s, uint8_t sid)
++{
++	struct sockaddr_pa local = { .family = AF_BLUETOOTH, .sid = sid };
++	int fd, err;
++
++	bacpy(&local.address, btd_adapter_get_address(s->adapter));
++	local.type = btd_adapter_get_address_type(s->adapter) == BDADDR_LE_RANDOM
++			? BDADDR_LE_RANDOM : BDADDR_LE_PUBLIC;
++	fd = socket(AF_BLUETOOTH, SOCK_SEQPACKET | SOCK_CLOEXEC |
++				SOCK_NONBLOCK, BTPROTO_PA);
++	if (fd < 0)
++		return -errno;
++	if (!bind(fd, (void *)&local, sizeof(local)))
++		return fd;
++	err = errno;
++	close(fd);
++	return -err;
++}
++
++static DBusMessage *pa_error(DBusMessage *msg, int err)
++{
++	switch (err) {
++	case ENETDOWN:
++	case EHOSTUNREACH:
++		return btd_error_not_ready_str(msg, "Power on the selected adapter");
++	case EBUSY:
++		return btd_error_failed(msg, "Adapter busy. Stop other advertising or PA sessions");
++	case EPROTONOSUPPORT:
++	case ENOPROTOOPT:
++	case EOPNOTSUPP:
++		return btd_error_failed(msg, "PA operation unsupported by kernel or controller");
++	default:
++		return btd_error_failed(msg, strerror(err));
++	}
++}
++
++static DBusMessage *begin(struct session *s, DBusMessage *msg,
++			  struct sockaddr_pa *peer, uint8_t sid,
++			  struct bt_pa_params *params, uint8_t *ad, int n)
++{
++	uint8_t rx[] = { s->subevent, s->past };
++	GIOCondition mask = G_IO_ERR | G_IO_HUP | G_IO_IN;
++	int err;
++
++	s->receiver = !params;
++	s->fd = open_pa(s, sid);
++	if (s->fd < 0) {
++		err = -s->fd;
++		reset(s);
++		return pa_error(msg, err);
++	}
++
++	if (params) {
++		s->count = params->count;
++		s->slots = params->slots;
++		if (setsockopt(s->fd, SOL_BLUETOOTH, BT_PA_PARAMS, params,
++			       params->version == 1 ?
++			       offsetof(struct bt_pa_params, adv_min) : sizeof(*params)) ||
++		    (n && setsockopt(s->fd, SOL_BLUETOOTH, BT_PA_ADV_DATA, ad, n)))
++			goto fail;
++	} else if (setsockopt(s->fd, SOL_BLUETOOTH, BT_PA_RX, rx, sizeof(rx)))
++		goto fail;
++
++	if (connect(s->fd, (void *)peer, sizeof(*peer)) && errno != EINPROGRESS)
++		goto fail;
++	if (!s->receiver)
++		mask |= G_IO_OUT;
++	s->watch = g_unix_fd_add(s->fd, mask, io_event, s);
++	state(s, s->receiver ? "synchronizing" : "starting");
++	return dbus_message_new_method_return(msg);
++fail:
++	err = errno;
++	reset(s);
++	return pa_error(msg, err);
++}
++
++#define BYTE DBUS_TYPE_BYTE
++#define BOOL DBUS_TYPE_BOOLEAN
++#define BYTES DBUS_TYPE_ARRAY, DBUS_TYPE_BYTE
++#define END DBUS_TYPE_INVALID
++static DBusMessage *start(DBusConnection *conn, DBusMessage *msg, void *data)
++{
++	struct session *s = data;
++	struct sockaddr_pa peer = { .family = AF_BLUETOOTH };
++	struct bt_pa_params p = { .version = 1 };
++	uint8_t sid, *ad;
++	unsigned int window;
++	int len;
++
++	if (s->fd >= 0)
++		return btd_error_in_progress(msg);
++	if (!dbus_message_get_args(msg, NULL, BYTE, &sid, DBUS_TYPE_UINT16,
++			&p.min, BYTE, &p.count, BYTE, &p.interval, BYTE, &p.delay,
++			BYTE, &p.spacing, BYTE, &p.slots, BYTES, &ad, &len, END) ||
++	    sid > 15 || !p.count || p.count > 128 || len > 248)
++		return btd_error_invalid_args_str(msg,
++			"Expected SID 0..15, 1..128 subevents and at most 248 AD bytes");
++	if (p.min < 6 || (p.count > 1 && (p.interval < 6 ||
++					p.count * p.interval > p.min)))
++		return btd_error_invalid_args_str(msg,
++			"Periodic interval must fit all subevents (minimum 6 units each)");
++	window = p.count == 1 ? p.min : p.interval;
++	if (!p.slots || !p.delay || p.delay == 255 || p.delay >= window ||
++			(p.slots > 1 && (p.spacing < 2 ||
++			 p.slots * p.spacing > 10 * (window - p.delay))))
++		return btd_error_invalid_args_str(msg,
++			"Invalid response slot delay, spacing or count for this interval");
++	if (s->adv_min) {
++		p.version = 2;
++		p.adv_min = s->adv_min * 8 / 5;
++		p.adv_max = s->adv_max * 8 / 5;
++	}
++	p.max = p.min;
++	return begin(s, msg, &peer, sid, &p, ad, len);
++}
++
++static bool address(struct sockaddr_pa *peer, const char *str)
++{
++	return (peer->type == BDADDR_LE_PUBLIC ||
++		peer->type == BDADDR_LE_RANDOM) &&
++		!str2ba(str, &peer->address) && bacmp(&peer->address, BDADDR_ANY);
++}
++
++static DBusMessage *sync_peer(DBusConnection *conn, DBusMessage *msg, void *data)
++{
++	struct session *s = data;
++	struct sockaddr_pa peer = { .family = AF_BLUETOOTH };
++	const char *str;
++	dbus_bool_t past;
++	uint8_t sid, sub;
++
++	if (s->fd >= 0)
++		return btd_error_in_progress(msg);
++	if (!dbus_message_get_args(msg, NULL, DBUS_TYPE_STRING, &str, BYTE,
++			&peer.type, BYTE, &sid, BYTE, &sub, BOOL, &past, END) ||
++	    sid > 15 || sub > 127 || !address(&peer, str))
++		return btd_error_invalid_args(msg);
++	s->subevent = sub;
++	s->past = past;
++	return begin(s, msg, &peer, sid, NULL, NULL, 0);
++}
++
++static DBusMessage *transfer(DBusConnection *conn, DBusMessage *msg, void *data)
++{
++	struct session *s = data;
++	struct sockaddr_pa peer = { .family = AF_BLUETOOTH };
++	const char *str;
++
++	if (!dbus_message_get_args(msg, NULL, DBUS_TYPE_STRING, &str,
++			BYTE, &peer.type, END) || !address(&peer, str))
++		return btd_error_invalid_args(msg);
++	if (s->fd < 0 || s->receiver)
++		return btd_error_failed(msg, "No local train");
++	if (setsockopt(s->fd, SOL_BLUETOOTH, BT_PA_TRANSFER, &peer, sizeof(peer)))
++		return pa_error(msg, errno);
++	return dbus_message_new_method_return(msg);
++}
++
++static DBusMessage *set_data(DBusConnection *conn, DBusMessage *msg, void *data)
++{
++	struct session *s = data;
++	uint8_t sub, slot, count, *bytes;
++	struct frame *f;
++	int len;
++
++	if (!s->count)
++		return btd_error_not_ready_str(msg, "Start a PAwR train first");
++	if (!dbus_message_get_args(msg, NULL, BYTE, &sub, BYTE, &slot,
++					BYTE, &count, BYTES, &bytes, &len, END))
++		return btd_error_invalid_args(msg);
++
++	if (sub >= s->count || slot + count > s->slots || len > 249)
++		return btd_error_invalid_args_str(msg,
++			"Subevent or slot range outside train, or data exceeds 249 bytes");
++
++	f = &s->tx[sub];
++	f->len = len + 5;
++	memcpy(f->data, (uint8_t[]){ 1, sub, slot, count, len }, 5);
++	if (len)
++		memcpy(f->data + 5, bytes, len);
++	return dbus_message_new_method_return(msg);
++}
++
++static DBusMessage *reply(DBusConnection *conn, DBusMessage *msg, void *data)
++{
++	struct session *s = data;
++	dbus_bool_t repeat;
++	uint8_t *bytes, slot;
++	int len;
++
++	if (!s->receiver || !dbus_message_get_args(msg, NULL, BYTE, &slot,
++				BOOL, &repeat, BYTES, &bytes, &len, END) ||
++	    !len || len > 247)
++		return btd_error_invalid_args(msg);
++	s->repeat = repeat;
++	s->slot = slot;
++	s->reply.len = len;
++	memcpy(s->reply.data, bytes, len);
++	return dbus_message_new_method_return(msg);
++}
++
++static DBusMessage *clear_reply(DBusConnection *conn, DBusMessage *msg, void *data)
++{
++	struct session *s = data;
++
++	s->reply.len = 0;
++	return dbus_message_new_method_return(msg);
++}
++
++static DBusMessage *stop(DBusConnection *conn, DBusMessage *msg, void *data)
++{
++	struct session *s = data;
++
++	reset(s);
++	state(s, "stopped");
++	return dbus_message_new_method_return(msg);
++}
++
++static DBusMessage *status(DBusConnection *conn, DBusMessage *msg, void *data)
++{
++	struct session *s = data;
++	DBusMessage *ret = dbus_message_new_method_return(msg);
++
++	dbus_message_append_args(ret, DBUS_TYPE_STRING, &s->state, END);
++	return ret;
++}
++
++static DBusMessage *set_interval(DBusConnection *conn, DBusMessage *msg,
++								void *data)
++{
++	struct session *s = data;
++	uint32_t min, max;
++
++	if (s->fd >= 0)
++		return btd_error_busy(msg);
++	if (!dbus_message_get_args(msg, NULL, DBUS_TYPE_UINT32, &min,
++			DBUS_TYPE_UINT32, &max, END) || min > max ||
++			((min || max) && (min < 20 || max > 10485000)))
++		return btd_error_invalid_args_str(msg,
++			"Expected 20..10485000 ms, min <= max, or 0 to reset");
++	s->adv_min = min;
++	s->adv_max = max;
++	return dbus_message_new_method_return(msg);
++}
++
++static DBusMessage *capabilities(DBusConnection *conn, DBusMessage *msg,
++								void *data)
++{
++	static const char *names[] = { "Advertiser", "Responder",
++					"PASTSender", "PASTReceiver" };
++	struct session *s = data;
++	struct bt_pa_caps caps;
++	socklen_t size = sizeof(caps);
++	DBusMessageIter iter, dict;
++	DBusMessage *ret;
++	unsigned int i;
++	int fd = open_pa(s, 0);
++
++	if (fd < 0)
++		return pa_error(msg, -fd);
++	if (getsockopt(fd, SOL_BLUETOOTH, BT_PA_CAPS, &caps, &size) < 0) {
++		int err = errno;
++
++		close(fd);
++		return pa_error(msg, err);
++	}
++	close(fd);
++	if (size != sizeof(caps))
++		return btd_error_failed(msg, "Invalid kernel capability length");
++
++	ret = dbus_message_new_method_return(msg);
++	dbus_message_iter_init_append(ret, &iter);
++	dbus_message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "{sv}", &dict);
++	for (i = 0; i < G_N_ELEMENTS(names); i++) {
++		dbus_bool_t supported = !!(caps.flags & (1 << i));
++
++		dict_append_entry(&dict, names[i], BOOL, &supported);
++	}
++	dict_append_entry(&dict, "AdvertisingSets", BYTE, &caps.adv_sets);
++	dict_append_entry(&dict, "MinIntervalMs", DBUS_TYPE_UINT32, &s->adv_min);
++	dict_append_entry(&dict, "MaxIntervalMs", DBUS_TYPE_UINT32, &s->adv_max);
++	dbus_message_iter_close_container(&iter, &dict);
++	return ret;
++}
++
++static DBusMessage *statistics(DBusConnection *conn, DBusMessage *msg, void *data)
++{
++	struct session *s = data;
++	struct reception empty = {}, *r = &s->total;
++	DBusMessageIter iter, dict;
++	DBusMessage *ret;
++	uint8_t sub, slot;
++
++	if (dbus_message_is_method_call(msg, PAWR_INTERFACE, "SlotStatistics")) {
++		if (!dbus_message_get_args(msg, NULL, BYTE, &sub, BYTE, &slot, END)
++				|| sub >= s->count || slot >= s->slots)
++			return btd_error_invalid_args_str(msg,
++					"Select a subevent and slot in the active train");
++		r = g_hash_table_lookup(s->slots_seen,
++					GUINT_TO_POINTER((sub << 8) | slot));
++		if (!r)
++			r = &empty;
++	}
++
++	ret = dbus_message_new_method_return(msg);
++	dbus_message_iter_init_append(ret, &iter);
++	dbus_message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "{sv}", &dict);
++	if (r == &s->total) {
++		dict_append_entry(&dict, "Queued", DBUS_TYPE_UINT32, &s->queued);
++		dict_append_entry(&dict, "SendErrors", DBUS_TYPE_UINT32, &s->errors);
++		dict_append_entry(&dict, "TxReported", DBUS_TYPE_UINT32, &s->sent);
++		dict_append_entry(&dict, "TxSkipped", DBUS_TYPE_UINT32, &s->missed);
++		if (s->receiver)
++			dict_append_entry(&dict, "EventGaps", DBUS_TYPE_UINT32, &s->gaps);
++	}
++	dict_append_entry(&dict, "Complete", DBUS_TYPE_UINT32, &r->complete);
++	dict_append_entry(&dict, "Incomplete", DBUS_TYPE_UINT32, &r->incomplete);
++	if (r->last) {
++		if (r->rssi != 127)
++			dict_append_entry(&dict, "RSSI", DBUS_TYPE_INT16, &r->rssi);
++		if (r->power != 127)
++			dict_append_entry(&dict, "TxPower", DBUS_TYPE_INT16, &r->power);
++		if (r->complete + r->incomplete > 1)
++			dict_append_entry(&dict, "LastGapMs", DBUS_TYPE_UINT32,
++								&r->gap_ms);
++	}
++	dbus_message_iter_close_container(&iter, &dict);
++	return ret;
++}
++
++static const GDBusMethodTable methods[] = {
++	{ GDBUS_EXPERIMENTAL_METHOD("SetInterval", GDBUS_ARGS({ "min", "u" },
++			{ "max", "u" }), NULL, set_interval) },
++	{ GDBUS_EXPERIMENTAL_METHOD("Capabilities", NULL,
++			GDBUS_ARGS({ "features", "a{sv}" }), capabilities) },
++	{ GDBUS_EXPERIMENTAL_METHOD("Statistics", NULL,
++			GDBUS_ARGS({ "statistics", "a{sv}" }), statistics) },
++	{ GDBUS_EXPERIMENTAL_METHOD("SlotStatistics", GDBUS_ARGS({ "subevent", "y" },
++			{ "slot", "y" }), GDBUS_ARGS({ "statistics", "a{sv}" }), statistics) },
++	{ GDBUS_EXPERIMENTAL_METHOD("Start", GDBUS_ARGS({ "sid", "y" },
++		{ "interval", "q" }, { "count", "y" }, { "subInterval", "y" },
++		{ "delay", "y" }, { "spacing", "y" }, { "slots", "y" },
++		{ "announcement", "ay" }), NULL, start) },
++	{ GDBUS_EXPERIMENTAL_METHOD("SetData", GDBUS_ARGS({ "subevent", "y" },
++		{ "firstSlot", "y" }, { "slotCount", "y" }, { "data", "ay" }),
++		NULL, set_data) },
++	{ GDBUS_EXPERIMENTAL_METHOD("Synchronize", GDBUS_ARGS({ "address", "s" },
++		{ "type", "y" }, { "sid", "y" }, { "subevent", "y" },
++		{ "past", "b" }), NULL, sync_peer) },
++	{ GDBUS_EXPERIMENTAL_METHOD("Transfer", GDBUS_ARGS({ "address", "s" },
++		{ "type", "y" }), NULL, transfer) },
++	{ GDBUS_EXPERIMENTAL_METHOD("Reply", GDBUS_ARGS({ "slot", "y" },
++		{ "repeat", "b" }, { "data", "ay" }), NULL, reply) },
++	{ GDBUS_EXPERIMENTAL_METHOD("ClearReply", NULL, NULL, clear_reply) },
++	{ GDBUS_EXPERIMENTAL_METHOD("Stop", NULL, NULL, stop) },
++	{ GDBUS_EXPERIMENTAL_METHOD("Status", NULL,
++			GDBUS_ARGS({ "state", "s" }), status) },
++	{ }
++};
++
++static const GDBusSignalTable signals[] = {
++	{ GDBUS_SIGNAL("Event", GDBUS_ARGS({ "kind", "s" },
++		{ "subevent", "y" }, { "slot", "y" }, { "status", "y" },
++		{ "data", "ay" })) },
++	{ }
++};
++
++static void session_free(void *data)
++{
++	struct session *s = data;
++
++	reset(s);
++	g_hash_table_destroy(s->slots_seen);
++	g_free(s);
++}
++
++void pawr_register(struct btd_adapter *adapter)
++{
++	struct session *s = g_new0(struct session, 1);
++
++	s->slots_seen = g_hash_table_new_full(NULL, NULL, NULL, g_free);
++	s->adapter = adapter;
++	s->fd = -1;
++	s->state = "stopped";
++	if (!g_dbus_register_interface(btd_get_dbus_connection(),
++		adapter_get_path(adapter), PAWR_INTERFACE, methods, signals,
++		NULL, s, session_free))
++		session_free(s);
++}
++
++void pawr_unregister(struct btd_adapter *adapter)
++{
++	g_dbus_unregister_interface(btd_get_dbus_connection(),
++				adapter_get_path(adapter), PAWR_INTERFACE);
++}
+diff --git a/src/pawr.h b/src/pawr.h
+new file mode 100644
+index 0000000..264fe64
+--- /dev/null
++++ b/src/pawr.h
+@@ -0,0 +1,5 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#define PAWR_INTERFACE "org.bluez.ExperimentalPAwR1"
++struct btd_adapter;
++void pawr_register(struct btd_adapter *adapter);
++void pawr_unregister(struct btd_adapter *adapter);
