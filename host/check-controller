@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+"""Read only HCI Read Local Supported Commands on the selected controller."""
+import socket
+import struct
+import sys
+if len(sys.argv) != 2 or not sys.argv[1].startswith('hci') or not sys.argv[1][3:].isdigit():
+    sys.exit("Usage: check-controller hciN")
+with socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI) as s:
+    s.bind((int(sys.argv[1][3:]),))
+    s.settimeout(4)
+    s.setsockopt(0, 2, struct.pack('<IIIHxx', 16, 1 << 14, 0, 0x1002))
+    s.send(bytes.fromhex('01 02 10 00'))
+    event = s.recv(300)
+if len(event) != 71 or event[4:7] != bytes.fromhex('02 10 00'):
+    sys.exit('Unexpected command response')
+missing = False
+for bit, name in [(326, '0x205a PAST'), (327, '0x205b Set Info Transfer'),
+                  (328, '0x205c PAST Parameters'), (373, '0x2082 Subevent Data'),
+                  (374, '0x2083 Response Data'), (375, '0x2084 Sync Subevent'),
+                  (377, '0x2086 Periodic Advertising Parameters v2')]:
+    yes = bool(event[7 + bit // 8] & (1 << (bit % 8)))
+    print(name, 'supported' if yes else 'missing')
+    missing |= not yes
+sys.exit(int(missing))
