@@ -4,22 +4,22 @@ Run this prototype inside an isolated x86-64 QEMU/KVM guest. The host can
 keep its normal kernel and Bluetooth service. The default guest has two
 virtual controllers and no network. Only the optional hardware tests use radios.
 
-The Linux base includes [Roland Schober's December 22 PA socket RFC](https://lore-kernel.gnuweeb.org/linux-bluetooth/20261222140718.653612-1-rolandschober1968@gmail.com/)
+The Linux base includes [Roland Schober's December 23 PA socket RFC v2](https://lore-kernel.gnuweeb.org/linux-bluetooth/20261223124020.355308-1-rolandschober1968@gmail.com/)
 applied on top of bluetooth-next. The [local patches](patches/) extend the
 socket for responder operation and sync transfer, add BlueZ daemon and
 client support, and extend the test emulator. These additions are experimental
 proposals. Stock bluetoothctl cannot run these commands.
 
 For a first build, follow [Rebuild in a new directory](#rebuild-in-a-new-directory).
-The examples below assume the lab is in `../pawr-lab`. Adjust the path if
-you used `../pawr-lab-new`.
+The examples use `../pawr-v2`. Build in a fresh directory if you already
+have a lab based on RFC v1.
 
 ## Try the prepared lab
 
 From the dongle repository with the sibling lab already built, run
 
 ```sh
-cd ../pawr-lab
+cd ../pawr-v2
 ./run-smoke
 ./test-controls
 ./vm tests
@@ -134,11 +134,16 @@ explicit update or stop in the DK's HCI trace. See `dk-controls.log`.
 
 ### Upstream basis
 
-The latest series found in the [mailing list archive](https://lore-kernel.gnuweeb.org/linux-bluetooth/20261222140718.653612-1-rolandschober1968@gmail.com/t/)
-on December 23, 2026 is the seven-patch advertiser RFC. The local kernel
-keeps its version 1 parameter length for the default interval. Version 2
-appends two 32-bit values in 0.625 ms slots. The bound-socket capability
-query, responder extensions and D-Bus methods are local experiments.
+The lab applies all six patches from Roland Schober's advertiser RFC v2.
+The RFC still uses version 1 of `bt_pa_params` and requires a zero reserved
+byte. The default discovery interval uses that layout. Selecting an explicit
+interval uses a local version 2 extension with two 32-bit values in 0.625 ms
+units. The capability query, responder, PAST and D-Bus API are local additions.
+
+The socket queues one send at a time. If it is busy, bluetoothd waits for
+writability and sends the latest configured data for each pending subevent.
+A responder retries a busy send on the next complete report so the reply
+uses a fresh event counter.
 
 The conversion follows [BlueZ LEAdvertisement](https://github.com/bluez/bluez/blob/fc302ab6774cbf2ad20bd7a020bb0eff353863de/doc/org.bluez.LEAdvertisement.rst)
 and the [management protocol](https://github.com/bluez/bluez/blob/fc302ab6774cbf2ad20bd7a020bb0eff353863de/doc/mgmt-protocol.rst).
@@ -212,7 +217,7 @@ passed with direct sync and PAST. The custom PCB still needs testing.
 
 ## Rebuild in a new directory
 
-[prepare.py](prepare.py) pins both Git revisions, verifies the seven
+[prepare.py](prepare.py) pins both Git revisions, verifies the six
 mail patches against [rfc.sha256](rfc.sha256) and applies the local changes
 without committing. Use a new directory. The working lab is left untouched.
 
@@ -222,8 +227,8 @@ GLib and D-Bus development files, D-Bus tools, libreadline.so.8, gzip,
 DNF download, rpm2cpio and cpio. Extract BusyBox and readline headers locally.
 
 ```sh
-python3 host/prepare.py ../pawr-lab-new
-cd ../pawr-lab-new
+python3 host/prepare.py ../pawr-v2
+cd ../pawr-v2
 mkdir -p deps
 (
   set -e
@@ -234,6 +239,7 @@ mkdir -p deps
 )
 ./build
 ./run-smoke
+./test-controls
 ./vm tests
 ```
 
