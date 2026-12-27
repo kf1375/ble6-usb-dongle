@@ -12,7 +12,3 @@ elseif(CONFIG_BT_HCI_RAW_H4_ENABLE)
 else()
   message(FATAL_ERROR "Select a supported USB or H:4 board configuration")
 endif()
-
-# Keep the dual-PHY scan compatibility fallback local to this application.
-target_sources(app PRIVATE src/scan.c)
-zephyr_link_libraries(-Wl,--wrap=sdc_hci_cmd_le_set_ext_scan_params)

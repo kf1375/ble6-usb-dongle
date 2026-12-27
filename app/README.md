@@ -3,10 +3,19 @@
 The Nordic SoftDevice Controller runs on the radio SoC. Linux and BlueZ handle
 pairing, bonding, GATT and application profiles. This is an LE-only adapter.
 Both builds enable scanning and advertising, six central and two peripheral
-connection slots, 1M/2M/Coded PHYs, 251-byte data length, two extended
+connection slots, LE 1M and LE 2M PHYs, 251-byte data length, two extended
 advertising sets, periodic advertising and synchronization. Both PAwR
 roles and periodic advertising sync transfer (PAST) are enabled in the
-same image. Channel Sounding remains outside this build.
+same image. LE Coded PHY and Channel Sounding are disabled. The controller
+scans on LE 1M and cannot discover advertisers that use only LE Coded.
+The firmware passes scan parameters to the Nordic controller unchanged.
+
+On the nRF54L15 DK with NCS v3.4.3, the SoftDevice Controller rejected
+LE Set Extended Scan Parameters (0x2041) with status 0x11 when Linux
+requested different scan intervals for LE 1M and LE Coded. This also
+reproduced with the SDK HCI UART sample. Equal intervals with different
+windows succeeded. Disabling LE Coded keeps Linux discovery on LE 1M
+while retaining LE 2M for secondary advertising and connections.
 
 ## Experimental Linux PAwR support
 
