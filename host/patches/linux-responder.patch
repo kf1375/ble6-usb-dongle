@@ -1,8 +1,8 @@
 diff --git a/include/net/bluetooth/hci.h b/include/net/bluetooth/hci.h
-index a188911..63708a0 100644
+index 7d4cd2369..0c5b992d0 100644
 --- a/include/net/bluetooth/hci.h
 +++ b/include/net/bluetooth/hci.h
-@@ -680,6 +680,20 @@ enum {
+@@ -681,6 +681,16 @@ enum {
  #define HCI_LE_ISO_BROADCASTER		0x40
  #define HCI_LE_ISO_SYNC_RECEIVER	0x80
  #define HCI_LE_LL_EXT_FEATURE		0x80
@@ -16,42 +16,74 @@ index a188911..63708a0 100644
 +	__u8 subevent;
 +} __packed;
 +
-+#define HCI_EV_LE_PA_SYNC_ESTABLISHED_V2 0x24
-+#define HCI_EV_LE_PA_REPORT_V2		0x25
-+#define HCI_EV_LE_PAST_RECEIVED_V2	0x26
-+
  #define HCI_LE_PAWR_ADVERTISER		0x08	/* byte 5 */
  #define HCI_LE_CS			0x40
  #define HCI_LE_CS_HOST			0x80
+@@ -3349,6 +3359,31 @@ struct hci_ev_le_past_received {
+ 	__u8   clock_accuracy;
+ } __packed;
+ 
++/* The v2 establishment and transfer events append the same timing
++ * information to their v1 parameters.
++ */
++#define HCI_EV_LE_PA_SYNC_ESTABLISHED_V2 0x24
++#define HCI_EV_LE_PAST_RECEIVED_V2	0x26
++struct hci_pa_subevent_info {
++	__u8 num_subevents;
++	__u8 subevent_interval;
++	__u8 response_slot_delay;
++	__u8 response_slot_spacing;
++} __packed;
++
++#define HCI_EV_LE_PA_REPORT_V2		0x25
++struct hci_ev_le_pa_report_v2 {
++	__le16 sync_handle;
++	__u8 tx_power;
++	__u8 rssi;
++	__u8 cte_type;
++	__le16 event_counter;
++	__u8 subevent;
++	__u8 data_status;
++	__u8 length;
++	__u8 data[];
++} __packed;
++
+ #define HCI_EVT_LE_CIS_ESTABLISHED	0x19
+ struct hci_evt_le_cis_established {
+ 	__u8  status;
 diff --git a/include/net/bluetooth/hci_core.h b/include/net/bluetooth/hci_core.h
-index ae21462..b108276 100644
+index 97ebe3ee6..d8ed470c2 100644
 --- a/include/net/bluetooth/hci_core.h
 +++ b/include/net/bluetooth/hci_core.h
-@@ -615,6 +615,7 @@ struct hci_dev {
+@@ -615,6 +615,9 @@ struct hci_dev {
  	__u8			per_adv_data[HCI_MAX_PER_AD_LENGTH];
  	__u8			per_adv_data_len;
  
++	struct hci_pa_request	pa_request;
 +	struct sock		*pa_rx;
++	u16			pa_rx_handle;
  	struct list_head	adv_instances;
  	unsigned int		adv_instance_cnt;
  	__u8			cur_adv_instance;
-@@ -982,9 +983,15 @@ static inline int iso_recv(struct hci_dev *hdev, u16 handle,
+@@ -983,9 +986,17 @@ static inline int iso_recv(struct hci_dev *hdev, u16 handle,
  #endif
  
  #if IS_ENABLED(CONFIG_BT_LE)
-+bool pa_rx_event(struct hci_dev *hdev, u8 event, const u8 *p, size_t len);
++void pa_sync_established(struct hci_dev *hdev, u8 status, u16 handle, u8 count);
++void pa_sync_report(struct hci_dev *hdev, const struct hci_ev_le_pa_report_v2 *ev);
++void pa_sync_lost(struct hci_dev *hdev);
  void pa_recv(struct hci_dev *hdev, u8 handle, u8 type, const void *data,
  	     u16 len);
  #else
-+static inline bool pa_rx_event(struct hci_dev *hdev, u8 event, const u8 *p,
-+			       size_t len)
-+{
-+	return false;
-+}
++static inline void pa_sync_established(struct hci_dev *hdev, u8 status,
++				       u16 handle, u8 count) {}
++static inline void pa_sync_report(struct hci_dev *hdev,
++				  const struct hci_ev_le_pa_report_v2 *ev) {}
++static inline void pa_sync_lost(struct hci_dev *hdev) {}
  static inline void pa_recv(struct hci_dev *hdev, u8 handle, u8 type,
  			   const void *data, u16 len)
  {
-@@ -2174,6 +2181,7 @@ void hci_conn_del_sysfs(struct hci_conn *conn);
+@@ -2175,6 +2186,7 @@ void hci_conn_del_sysfs(struct hci_conn *conn);
  #define per_adv_capable(dev) (((dev)->le_features[1] & HCI_LE_PERIODIC_ADV))
  
  /* Periodic Advertising with Responses support */
@@ -59,8 +91,55 @@ index ae21462..b108276 100644
  #define pawr_adv_capable(dev) ((dev)->le_features[5] & HCI_LE_PAWR_ADVERTISER)
  
  /* CIS Master/Slave and BIS support */
+diff --git a/include/net/bluetooth/hci_sync.h b/include/net/bluetooth/hci_sync.h
+index 0517f8842..d41757391 100644
+--- a/include/net/bluetooth/hci_sync.h
++++ b/include/net/bluetooth/hci_sync.h
+@@ -183,6 +183,7 @@ int hci_le_terminate_big_sync(struct hci_dev *hdev, u8 handle, u8 reason);
+ 
+ int hci_le_big_terminate_sync(struct hci_dev *hdev, u8 handle);
+ 
++int hci_pa_queue_terminate(struct hci_dev *hdev, __le16 handle);
+ int hci_le_pa_terminate_sync(struct hci_dev *hdev, u16 handle);
+ 
+ int hci_connect_acl_sync(struct hci_dev *hdev, struct hci_conn *conn);
+@@ -194,6 +195,34 @@ int hci_le_conn_update_sync(struct hci_dev *hdev, struct hci_conn *conn,
+ 			    struct hci_conn_params *params);
+ int hci_le_conn_rate_request(struct hci_dev *hdev, struct hci_conn *conn);
+ 
++/* One acquisition per controller. Established syncs are routed by handle.
++ * Protected by hdev->lock. The requester retains its reference until release.
++ */
++enum hci_pa_owner {
++	HCI_PA_IDLE,
++	HCI_PA_ISO,
++	HCI_PA_SOCKET,
++	HCI_PA_CANCELING,
++};
++
++struct hci_pa_request {
++	enum hci_pa_owner owner;
++	const void *requester;
++	bool armed;
++	bool past;
++	u16 acl_handle;
++	struct hci_cp_le_pa_create_sync create;
++};
++
++bool hci_pa_acquire(struct hci_dev *hdev, enum hci_pa_owner owner,
++		    const void *requester);
++void hci_pa_release(struct hci_dev *hdev);
++void hci_pa_cancel(struct hci_dev *hdev, struct hci_conn *acl);
++int hci_pa_start_sync(struct hci_dev *hdev, const void *requester,
++		       const struct hci_cp_le_pa_create_sync *cp,
++		       unsigned long timeout);
++int hci_pa_past_sync(struct hci_dev *hdev, const void *requester,
++		     const struct hci_cp_le_past_params *cp);
+ int hci_connect_pa_sync(struct hci_dev *hdev, struct hci_conn *conn);
+ int hci_connect_big_sync(struct hci_dev *hdev, struct hci_conn *conn);
+ int hci_past_sync(struct hci_conn *conn, struct hci_conn *le);
 diff --git a/include/net/bluetooth/pa.h b/include/net/bluetooth/pa.h
-index b7d0ac2..ef162da 100644
+index b7d0ac273..ef162da60 100644
 --- a/include/net/bluetooth/pa.h
 +++ b/include/net/bluetooth/pa.h
 @@ -17,6 +17,31 @@ struct sockaddr_pa {
@@ -104,104 +183,282 @@ index b7d0ac2..ef162da 100644
  };
  
  /* A train with subevents exchanges messages with its controller. Without
+diff --git a/net/bluetooth/hci_conn.c b/net/bluetooth/hci_conn.c
+index 7836a424c..4109fdb27 100644
+--- a/net/bluetooth/hci_conn.c
++++ b/net/bluetooth/hci_conn.c
+@@ -2289,6 +2289,13 @@ struct hci_conn *hci_pa_create_sync(struct hci_dev *hdev, bdaddr_t *dst,
+ 
+ 	bt_dev_dbg(hdev, "dst %pMR type %d sid %d", dst, dst_type, sid);
+ 
++	/* A PA listener can wait indefinitely. Reject a conflicting listen
++	 * before allocating an ISO connection. The worker rechecks ownership.
++	 */
++	if (hdev->pa_request.owner == HCI_PA_SOCKET ||
++	    hdev->pa_request.owner == HCI_PA_CANCELING)
++		return ERR_PTR(-EBUSY);
++
+ 	conn = hci_conn_add_unset(hdev, PA_LINK, dst, dst_type, HCI_ROLE_SLAVE);
+ 	if (IS_ERR(conn))
+ 		return conn;
 diff --git a/net/bluetooth/hci_event.c b/net/bluetooth/hci_event.c
-index bb616ee..c8bc6c6 100644
+index 4c7b0b806..7bb046a07 100644
 --- a/net/bluetooth/hci_event.c
 +++ b/net/bluetooth/hci_event.c
-@@ -8610,28 +8610,63 @@ static void hci_le_meta_evt(struct hci_dev *hdev, void *data,
- 			    hci_req_complete_t *req_complete,
- 			    hci_req_complete_skb_t *req_complete_skb)
+@@ -6802,16 +6802,6 @@ static void hci_le_ext_adv_term_evt(struct hci_dev *hdev, void *data,
+ 	hci_dev_unlock(hdev);
+ }
+ 
+-static int hci_le_pa_term_sync(struct hci_dev *hdev, __le16 handle)
+-{
+-	struct hci_cp_le_pa_term_sync cp;
+-
+-	memset(&cp, 0, sizeof(cp));
+-	cp.handle = handle;
+-
+-	return hci_send_cmd(hdev, HCI_OP_LE_PA_TERM_SYNC, sizeof(cp), &cp);
+-}
+-
+ static void hci_le_past_received_evt(struct hci_dev *hdev, void *data,
+ 				     struct sk_buff *skb)
  {
--	struct hci_ev_le_meta *ev = data;
-+	const struct hci_ev_le_meta *ev = data;
-+	u8 event = ev->subevent;
- 	const struct hci_le_ev *subev;
+@@ -6825,8 +6815,6 @@ static void hci_le_past_received_evt(struct hci_dev *hdev, void *data,
+ 	hci_dev_lock(hdev);
+ 	hci_store_wake_reason(hdev, &ev->bdaddr, ev->bdaddr_type);
  
--	bt_dev_dbg(hdev, "subevent 0x%2.2x", ev->subevent);
-+	bt_dev_dbg(hdev, "subevent 0x%2.2x", event);
+-	hci_dev_clear_flag(hdev, HCI_PA_SYNC);
+-
+ 	conn = hci_conn_hash_lookup_create_pa_sync(hdev);
+ 	if (!conn) {
+ 		bt_dev_err(hdev,
+@@ -6837,7 +6825,7 @@ static void hci_le_past_received_evt(struct hci_dev *hdev, void *data,
+ 		 * leaving it behind in the controller.
+ 		 */
+ 		if (!ev->status)
+-			hci_le_pa_term_sync(hdev, ev->sync_handle);
++			hci_pa_queue_terminate(hdev, ev->sync_handle);
+ 		goto unlock;
+ 	}
+ 
+@@ -6847,7 +6835,7 @@ static void hci_le_past_received_evt(struct hci_dev *hdev, void *data,
+ 	mask |= hci_proto_connect_ind(hdev, &ev->bdaddr, PA_LINK,
+ 				      &flags);
+ 	if (!(mask & HCI_LM_ACCEPT)) {
+-		hci_le_pa_term_sync(hdev, ev->sync_handle);
++		hci_pa_queue_terminate(hdev, ev->sync_handle);
+ 		goto unlock;
+ 	}
+ 
+@@ -7395,8 +7383,6 @@ static void hci_le_pa_sync_established_evt(struct hci_dev *hdev, void *data,
+ 	hci_dev_lock(hdev);
+ 	hci_store_wake_reason(hdev, &ev->bdaddr, ev->bdaddr_type);
+ 
+-	hci_dev_clear_flag(hdev, HCI_PA_SYNC);
+-
+ 	conn = hci_conn_hash_lookup_create_pa_sync(hdev);
+ 	if (!conn) {
+ 		bt_dev_err(hdev,
+@@ -7418,7 +7404,7 @@ static void hci_le_pa_sync_established_evt(struct hci_dev *hdev, void *data,
+ 		 * another sync's.
+ 		 */
+ 		if (!ev->status)
+-			hci_le_pa_term_sync(hdev, ev->handle);
++			hci_pa_queue_terminate(hdev, ev->handle);
+ 		goto unlock;
+ 	}
+ 
+@@ -8935,6 +8921,166 @@ static void hci_event_func(struct hci_dev *hdev, u8 event, struct sk_buff *skb,
+ 		ev->func(hdev, data, skb);
+ }
+ 
++/* A resolved advertiser can be reported with an identity address even
++ * when Create Sync used a resolvable private address.
++ */
++static bool pa_matches(struct hci_cp_le_pa_create_sync *cp,
++		       struct hci_ev_le_pa_sync_established *ev,
++		       struct hci_dev *hdev)
++{
++	struct smp_irk *irk;
++	u8 type = ev->bdaddr_type & 1;
 +
-+	/* PA sockets consume their own v2 events. Preserve the existing
-+	 * event and command completion paths for ISO synchronizations.
-+	 */
-+	if (event == HCI_EV_LE_PA_SYNC_LOST ||
-+	    (event >= HCI_EV_LE_PA_SYNC_ESTABLISHED_V2 &&
-+	     event <= HCI_EV_LE_PAST_RECEIVED_V2)) {
-+		if (pa_rx_event(hdev, event, skb->data, skb->len))
-+			return;
-+		switch (event) {
-+		case HCI_EV_LE_PA_SYNC_ESTABLISHED_V2:
-+			if (skb->len != 19)
-+				return;
-+			skb_trim(skb, 15);
-+			event = HCI_EV_LE_PA_SYNC_ESTABLISHED;
-+			break;
-+		case HCI_EV_LE_PAST_RECEIVED_V2:
-+			if (skb->len != 23)
-+				return;
-+			skb_trim(skb, 19);
-+			event = HCI_EV_LE_PAST_RECEIVED;
-+			break;
-+		case HCI_EV_LE_PA_REPORT_V2:
-+			if (skb->len < 10 || skb->data[9] != skb->len - 10)
-+				return;
-+			/* The monitor may hold a clone with the original v2 data. */
-+			if (skb_ensure_writable(skb, skb->len))
-+				return;
-+			memmove(skb->data + 5, skb->data + 8, skb->len - 8);
-+			skb_trim(skb, skb->len - 3);
-+			event = HCI_EV_LE_PER_ADV_REPORT;
-+			break;
-+		}
++	if (ev->status || (cp->options & BIT(0)))
++		return true;
++	if (cp->sid != ev->sid)
++		return false;
++	if (type == cp->addr_type && !bacmp(&cp->addr, &ev->bdaddr))
++		return true;
++
++	irk = hci_get_irk(hdev, &cp->addr, cp->addr_type);
++	if (irk && irk->addr_type == type && !bacmp(&irk->bdaddr, &ev->bdaddr))
++		return true;
++
++	irk = hci_get_irk(hdev, &ev->bdaddr, type);
++	return irk && irk->addr_type == cp->addr_type &&
++	       !bacmp(&irk->bdaddr, &cp->addr);
++}
++
++/* Complete only the acquisition that issued this procedure. In particular
++ * a transfer on an unrelated ACL must not complete an ISO command waiter.
++ */
++static bool pa_established(struct hci_dev *hdev, void *data, bool past, u8 count)
++{
++	struct hci_pa_request *req = &hdev->pa_request;
++	struct hci_ev_le_pa_sync_established *ev = data;
++	struct hci_ev_le_past_received *transfer = data;
++	__le16 handle = past ? transfer->sync_handle : ev->handle;
++	u8 status = past ? transfer->status : ev->status;
++
++	if (!past && status == HCI_ERROR_CANCELLED_BY_HOST)
++		return true;
++
++	if (!req->armed || req->past != past ||
++	    (past ? req->acl_handle != le16_to_cpu(transfer->handle) :
++		    !pa_matches(&req->create, ev, hdev))) {
++		/* Stop an orphaned synchronization without disturbing another
++		 * pending request or a handle that already has an owner.
++		 */
++		if (!status && (!hdev->pa_rx ||
++				hdev->pa_rx_handle != le16_to_cpu(handle)) &&
++		    !hci_conn_hash_lookup_pa_sync_handle(hdev, le16_to_cpu(handle)))
++			hci_pa_queue_terminate(hdev, handle);
++		return true;
 +	}
- 
- 	/* Only match event if command OGF is for LE */
- 	if (hdev->req_skb &&
- 	   (hci_opcode_ogf(hci_skb_opcode(hdev->req_skb)) == 0x08 ||
- 	    hci_skb_opcode(hdev->req_skb) == HCI_OP_NOP) &&
--	    hci_skb_event(hdev->req_skb) == ev->subevent) {
-+	    hci_skb_event(hdev->req_skb) == event) {
- 		*opcode = hci_skb_opcode(hdev->req_skb);
- 		hci_req_cmd_complete(hdev, *opcode, 0x00, req_complete,
- 				     req_complete_skb);
++
++	req->armed = false;
++	if (req->owner == HCI_PA_ISO)
++		return false;
++	if (req->owner == HCI_PA_SOCKET)
++		pa_sync_established(hdev, status, le16_to_cpu(handle), count);
++	else if (!status)
++		hci_pa_queue_terminate(hdev, handle);
++
++	return true;
++}
++
++/* Decode both versions before saving recv_event. ISO callbacks read the
++ * saved packet, while command completion reads the dispatched subevent.
++ * Keep those views identical and leave monitor clones in wire format.
++ * Return true if the packet has been consumed or is malformed.
++ */
++static bool hci_pa_event(struct hci_dev *hdev, struct sk_buff *skb)
++{
++	const size_t offset = HCI_EVENT_HDR_SIZE + sizeof(struct hci_ev_le_meta);
++	struct hci_ev_le_pa_report_v2 *report;
++	struct hci_event_hdr *hdr;
++	unsigned int len, base;
++	u8 event, canonical;
++	bool consumed, past;
++	u8 *p;
++
++	if (skb->len < offset)
++		return false;
++
++	event = skb->data[HCI_EVENT_HDR_SIZE];
++	p = skb->data + offset;
++	len = skb->len - offset;
++
++	switch (event) {
++	case HCI_EV_LE_PA_SYNC_ESTABLISHED:
++	case HCI_EV_LE_PA_SYNC_ESTABLISHED_V2:
++	case HCI_EV_LE_PAST_RECEIVED:
++	case HCI_EV_LE_PAST_RECEIVED_V2:
++		past = event == HCI_EV_LE_PAST_RECEIVED ||
++		       event == HCI_EV_LE_PAST_RECEIVED_V2;
++		base = past ? sizeof(struct hci_ev_le_past_received) :
++			      sizeof(struct hci_ev_le_pa_sync_established);
++		canonical = past ? HCI_EV_LE_PAST_RECEIVED :
++				   HCI_EV_LE_PA_SYNC_ESTABLISHED;
++		if (len != base + (event == canonical ? 0 :
++				  sizeof(struct hci_pa_subevent_info)))
++			return true;
++
++		hci_dev_lock(hdev);
++		consumed = pa_established(hdev, p, past,
++					  event == canonical ? 0 : p[base]);
++		hci_dev_unlock(hdev);
++		if (consumed || event == canonical)
++			return consumed;
++		break;
++
++	case HCI_EV_LE_PA_SYNC_LOST:
++	case HCI_EV_LE_PER_ADV_REPORT:
++	case HCI_EV_LE_PA_REPORT_V2:
++		if (len < sizeof(__le16))
++			return true;
++
++		report = (void *)p;
++		if (event == HCI_EV_LE_PA_REPORT_V2 &&
++		    (len < sizeof(*report) || report->length != len - sizeof(*report)))
++			return true;
++
++		hci_dev_lock(hdev);
++		consumed = hdev->pa_rx &&
++			   hdev->pa_rx_handle != HCI_SYNC_HANDLE_INVALID &&
++			   hdev->pa_rx_handle == get_unaligned_le16(p);
++		if (consumed) {
++			if (event == HCI_EV_LE_PA_SYNC_LOST)
++				pa_sync_lost(hdev);
++			else if (event == HCI_EV_LE_PA_REPORT_V2)
++				pa_sync_report(hdev, report);
++		}
++		hci_dev_unlock(hdev);
++
++		if (consumed || event != HCI_EV_LE_PA_REPORT_V2)
++			return consumed;
++
++		canonical = HCI_EV_LE_PER_ADV_REPORT;
++		base = sizeof(struct hci_ev_le_per_adv_report) + report->length;
++		break;
++	default:
++		return false;
++	}
++
++	if (skb_ensure_writable(skb, skb->len))
++		return true;
++
++	hdr = (void *)skb->data;
++	hdr->plen = sizeof(struct hci_ev_le_meta) + base;
++	skb->data[HCI_EVENT_HDR_SIZE] = canonical;
++	if (canonical == HCI_EV_LE_PER_ADV_REPORT) {
++		struct hci_ev_le_per_adv_report *v1 = (void *)(skb->data + offset);
++
++		report = (void *)v1;
++		v1->data_status = report->data_status;
++		v1->length = report->length;
++		memmove(v1->data, report->data, v1->length);
++	}
++	skb_trim(skb, offset + base);
++	return false;
++}
++
+ void hci_event_packet(struct hci_dev *hdev, struct sk_buff *skb)
+ {
+ 	struct hci_event_hdr *hdr = (void *) skb->data;
+@@ -8949,6 +9095,10 @@ void hci_event_packet(struct hci_dev *hdev, struct sk_buff *skb)
+ 		goto done;
  	}
  
--	subev = &hci_le_ev_table[ev->subevent];
-+	subev = &hci_le_ev_table[event];
- 	if (!subev->func)
- 		return;
- 
- 	if (skb->len < subev->min_len) {
- 		bt_dev_err(hdev, "unexpected subevent 0x%2.2x length: %u < %u",
--			   ev->subevent, skb->len, subev->min_len);
-+			   event, skb->len, subev->min_len);
- 		return;
- 	}
- 
-@@ -8641,8 +8676,8 @@ static void hci_le_meta_evt(struct hci_dev *hdev, void *data,
- 	 */
- 	if (skb->len > subev->max_len)
- 		bt_dev_warn(hdev, "unexpected subevent 0x%2.2x length: %u > %u",
--			    ev->subevent, skb->len, subev->max_len);
--	data = hci_le_ev_skb_pull(hdev, skb, ev->subevent, subev->min_len);
-+			    event, skb->len, subev->max_len);
-+	data = hci_le_ev_skb_pull(hdev, skb, event, subev->min_len);
- 	if (!data)
- 		return;
- 
++	if (hdr->evt == HCI_EV_LE_META && hci_pa_event(hdev, skb))
++		goto done;
++	hdr = (void *)skb->data;
++
+ 	hci_dev_lock(hdev);
+ 	kfree_skb(hdev->recv_event);
+ 	hdev->recv_event = skb_clone(skb, GFP_KERNEL);
 diff --git a/net/bluetooth/hci_sync.c b/net/bluetooth/hci_sync.c
-index 8d17fa1..7d02f40 100644
+index c03e98027..4ecb25a77 100644
 --- a/net/bluetooth/hci_sync.c
 +++ b/net/bluetooth/hci_sync.c
-@@ -3515,6 +3515,8 @@ static u8 hci_update_accept_list_sync(struct hci_dev *hdev)
+@@ -3602,6 +3602,8 @@ static u8 hci_update_accept_list_sync(struct hci_dev *hdev)
  
  done:
  	filter_policy = err ? 0x00 : 0x01;
-+	if (READ_ONCE(hdev->pa_rx) && hci_dev_test_flag(hdev, HCI_PA_SYNC))
++	if (READ_ONCE(hdev->pa_request.owner) == HCI_PA_SOCKET)
 +		filter_policy = 0;
  
  	/* Enable address resolution when LL Privacy is enabled. */
  	if (resolve) {
-@@ -5114,6 +5116,13 @@ static int hci_le_set_event_mask_sync(struct hci_dev *hdev)
+@@ -5201,6 +5203,13 @@ static int hci_le_set_event_mask_sync(struct hci_dev *hdev)
  	if (ll_ext_feature_capable(hdev))
  		events[5] |= BIT(2);
  
@@ -215,8 +472,249 @@ index 8d17fa1..7d02f40 100644
  	/* Sent for the train of a PA socket which has subevents */
  	if (pawr_adv_capable(hdev)) {
  		events[4] |= 0x40;	/* LE PA Subevent Data Request */
+@@ -8088,6 +8097,17 @@ int hci_le_big_terminate_sync(struct hci_dev *hdev, u8 handle)
+ 				     sizeof(cp), &cp, HCI_CMD_TIMEOUT);
+ }
+ 
++/* Queue termination from event and socket callbacks holding hdev->lock. */
++int hci_pa_queue_terminate(struct hci_dev *hdev, __le16 handle)
++{
++	struct hci_cp_le_pa_term_sync cp;
++
++	memset(&cp, 0, sizeof(cp));
++	cp.handle = handle;
++
++	return hci_send_cmd(hdev, HCI_OP_LE_PA_TERM_SYNC, sizeof(cp), &cp);
++}
++
+ int hci_le_pa_terminate_sync(struct hci_dev *hdev, u16 handle)
+ {
+ 	struct hci_cp_le_pa_term_sync cp;
+@@ -8565,6 +8585,166 @@ static void create_pa_complete(struct hci_dev *hdev, void *data, int err)
+ 	hci_conn_put(conn);
+ }
+ 
++/* Serialize ISO and PA acquisition, including the interval before the
++ * command worker starts. HCI_PA_SYNC also controls passive scan policy.
++ */
++bool hci_pa_acquire(struct hci_dev *hdev, enum hci_pa_owner owner,
++		    const void *requester)
++{
++	struct hci_pa_request *req = &hdev->pa_request;
++
++	lockdep_assert_held(&hdev->lock);
++	if (req->owner != HCI_PA_IDLE)
++		return false;
++
++	WRITE_ONCE(req->owner, owner);
++	req->requester = requester;
++	hci_dev_set_flag(hdev, HCI_PA_SYNC);
++	return true;
++}
++
++void hci_pa_release(struct hci_dev *hdev)
++{
++	struct hci_pa_request *req = &hdev->pa_request;
++
++	lockdep_assert_held(&hdev->lock);
++	hci_dev_clear_flag(hdev, HCI_PA_SYNC);
++	req->requester = NULL;
++	req->armed = false;
++	req->past = false;
++	WRITE_ONCE(req->owner, HCI_PA_IDLE);
++}
++
++/* Run behind any in-flight Create Sync. A socket may close between arming
++ * the request and receiving Command Status. Never cancel a later request.
++ */
++static int pa_cancel_sync(struct hci_dev *hdev, void *data)
++{
++	struct hci_conn *acl = data;
++	bool cancel;
++
++	hci_dev_lock(hdev);
++	if (acl) {
++		struct hci_cp_le_past_params cp = {
++			.handle = cpu_to_le16(acl->handle),
++			.sync_timeout = cpu_to_le16(1000),
++		};
++
++		cancel = hci_conn_valid(hdev, acl) && acl->state == BT_CONNECTED;
++		hci_dev_unlock(hdev);
++		if (!cancel)
++			return 0;
++
++		return __hci_cmd_sync_status(hdev, HCI_OP_LE_PAST_PARAMS,
++					     sizeof(cp), &cp, HCI_CMD_TIMEOUT);
++	}
++
++	cancel = hdev->pa_request.owner == HCI_PA_CANCELING &&
++		 hdev->pa_request.armed;
++	hci_dev_unlock(hdev);
++
++	if (!cancel)
++		return 0;
++
++	return __hci_cmd_sync_status(hdev, HCI_OP_LE_PA_CREATE_SYNC_CANCEL,
++				     0, NULL, HCI_CMD_TIMEOUT);
++}
++
++static void pa_cancel_complete(struct hci_dev *hdev, void *data, int err)
++{
++	hci_dev_lock(hdev);
++	if (hdev->pa_request.owner == HCI_PA_CANCELING) {
++		hci_pa_release(hdev);
++		if (!data)
++			hci_update_passive_scan(hdev);
++	}
++	hci_dev_unlock(hdev);
++	if (data)
++		hci_conn_put(data);
++}
++
++/* PAST reception is one-shot for PA sockets. Disable it after acquisition,
++ * before another consumer can configure the ACL.
++ */
++void hci_pa_cancel(struct hci_dev *hdev, struct hci_conn *acl)
++{
++	struct hci_pa_request *req = &hdev->pa_request;
++
++	lockdep_assert_held(&hdev->lock);
++	if (!hdev_is_powered(hdev) || (!req->armed && !req->past))
++		goto release;
++
++	if (req->past) {
++		if (!acl || !hci_conn_valid(hdev, acl))
++			goto release;
++		hci_conn_get(acl);
++	} else {
++		acl = NULL;
++	}
++
++	req->requester = NULL;
++	WRITE_ONCE(req->owner, HCI_PA_CANCELING);
++	if (!hci_cmd_sync_queue(hdev, pa_cancel_sync, acl, pa_cancel_complete))
++		return;
++
++	if (acl)
++		hci_conn_put(acl);
++	else
++		hci_send_cmd(hdev, HCI_OP_LE_PA_CREATE_SYNC_CANCEL, 0, NULL);
++release:
++	hci_pa_release(hdev);
++	if (!acl)
++		hci_update_passive_scan(hdev);
++}
++
++/* ISO waits for establishment, PA sockets finish asynchronously so the
++ * command worker stays available while a remote advertiser is absent.
++ */
++int hci_pa_start_sync(struct hci_dev *hdev, const void *requester,
++		      const struct hci_cp_le_pa_create_sync *cp,
++		      unsigned long timeout)
++{
++	struct hci_pa_request *req = &hdev->pa_request;
++
++	hci_dev_lock(hdev);
++	if (req->requester != requester) {
++		hci_dev_unlock(hdev);
++		return -ECANCELED;
++	}
++	req->create = *cp;
++	req->past = false;
++	req->armed = true;
++	hci_dev_unlock(hdev);
++
++	if (!timeout)
++		return __hci_cmd_sync_status(hdev, HCI_OP_LE_PA_CREATE_SYNC,
++					     sizeof(*cp), cp, HCI_CMD_TIMEOUT);
++
++	return __hci_cmd_sync_status_sk(hdev, HCI_OP_LE_PA_CREATE_SYNC,
++					sizeof(*cp), cp,
++					HCI_EV_LE_PA_SYNC_ESTABLISHED,
++					timeout, NULL);
++}
++
++int hci_pa_past_sync(struct hci_dev *hdev, const void *requester,
++		     const struct hci_cp_le_past_params *cp)
++{
++	struct hci_pa_request *req = &hdev->pa_request;
++
++	hci_dev_lock(hdev);
++	if (req->requester != requester) {
++		hci_dev_unlock(hdev);
++		return -ECANCELED;
++	}
++	req->acl_handle = le16_to_cpu(cp->handle);
++	req->past = true;
++	req->armed = true;
++	hci_dev_unlock(hdev);
++
++	return __hci_cmd_sync_status(hdev, HCI_OP_LE_PAST_PARAMS,
++				     sizeof(*cp), cp, HCI_CMD_TIMEOUT);
++}
++
+ static int hci_le_past_params_sync(struct hci_dev *hdev, struct hci_conn *conn,
+ 				   u16 acl_handle, struct bt_iso_qos_ext *qos)
+ {
+@@ -8585,8 +8765,7 @@ static int hci_le_past_params_sync(struct hci_dev *hdev, struct hci_conn *conn,
+ 	/* HCI_LE_PAST_PARAMS command returns a command complete event so it
+ 	 * cannot wait for HCI_EV_LE_PAST_RECEIVED.
+ 	 */
+-	err = __hci_cmd_sync_status(hdev, HCI_OP_LE_PAST_PARAMS,
+-				    sizeof(cp), &cp, HCI_CMD_TIMEOUT);
++	err = hci_pa_past_sync(hdev, conn, &cp);
+ 	if (err)
+ 		return err;
+ 
+@@ -8609,8 +8788,12 @@ static int hci_le_pa_create_sync(struct hci_dev *hdev, void *data)
+ 	if (conn->sync_handle != HCI_SYNC_HANDLE_INVALID)
+ 		return -EINVAL;
+ 
+-	if (hci_dev_test_and_set_flag(hdev, HCI_PA_SYNC))
++	hci_dev_lock(hdev);
++	if (!hci_pa_acquire(hdev, HCI_PA_ISO, conn)) {
++		hci_dev_unlock(hdev);
+ 		return -EBUSY;
++	}
++	hci_dev_unlock(hdev);
+ 
+ 	/* Stop scanning if SID has not been set and active scanning is enabled
+ 	 * so we use passive scanning which will be scanning using the allow
+@@ -8681,27 +8864,15 @@ static int hci_le_pa_create_sync(struct hci_dev *hdev, void *data)
+ 	cp.sync_timeout = cpu_to_le16(qos->bcast.sync_timeout);
+ 	cp.sync_cte_type = qos->bcast.sync_cte_type;
+ 
+-	/* The spec allows only one pending LE Periodic Advertising Create
+-	 * Sync command at a time so we forcefully wait for PA Sync Established
+-	 * event since cmd_work can only schedule one command at a time.
+-	 *
+-	 * BLUETOOTH CORE SPECIFICATION Version 5.3 | Vol 4, Part E
+-	 * page 2493:
+-	 *
+-	 * If the Host issues this command when another HCI_LE_Periodic_
+-	 * Advertising_Create_Sync command is pending, the Controller shall
+-	 * return the error code Command Disallowed (0x0C).
+-	 */
+-	err = __hci_cmd_sync_status_sk(hdev, HCI_OP_LE_PA_CREATE_SYNC,
+-				       sizeof(cp), &cp,
+-				       HCI_EV_LE_PA_SYNC_ESTABLISHED,
+-				       conn->conn_timeout, NULL);
++	err = hci_pa_start_sync(hdev, conn, &cp, conn->conn_timeout);
+ 	if (err == -ETIMEDOUT)
+ 		__hci_cmd_sync_status(hdev, HCI_OP_LE_PA_CREATE_SYNC_CANCEL,
+ 				      0, NULL, HCI_CMD_TIMEOUT);
+ 
+ done:
+-	hci_dev_clear_flag(hdev, HCI_PA_SYNC);
++	hci_dev_lock(hdev);
++	hci_pa_release(hdev);
++	hci_dev_unlock(hdev);
+ 
+ 	/* Update passive scan since HCI_PA_SYNC flag has been cleared */
+ 	hci_update_passive_scan_sync(hdev);
 diff --git a/net/bluetooth/pa.c b/net/bluetooth/pa.c
-index 5cc024b..acb24ab 100644
+index 53f7e1fc8..eee460334 100644
 --- a/net/bluetooth/pa.c
 +++ b/net/bluetooth/pa.c
 @@ -6,6 +6,7 @@
@@ -227,22 +725,24 @@ index 5cc024b..acb24ab 100644
  #include <linux/module.h>
  
  #include <net/bluetooth/bluetooth.h>
-@@ -32,6 +33,14 @@ struct pa_pinfo {
+@@ -32,10 +33,15 @@ struct pa_pinfo {
  	__u8			src_type;
  	__u8			sid;
  	struct bt_pa_params	params;
 +	struct sockaddr_pa	peer;
 +	struct hci_conn		*acl;
-+	u16			sync;
 +	u8			subevent;
 +	bool			past;
-+	bool			pending;
-+	bool			owns_scan;
 +	bool			receiver;
  	__u8			adv_data[HCI_MAX_EXT_AD_LENGTH];
  	__u8			adv_data_len;
- 	struct hci_dev		*hdev;	/* From connect() to release() */
-@@ -46,6 +55,376 @@ struct pa_pinfo {
+ 
+-	/* The controller of the train, set under hdev->lock with the train
++	/* The controller, set under hdev->lock with the train or RX session
+ 	 * and kept until release(): a connect() which fails leaves none.
+ 	 * pa_train_sk() reads it with the lock of another controller held.
+ 	 */
+@@ -51,6 +57,321 @@ struct pa_pinfo {
  
  #define pa_pi(sk) ((struct pa_pinfo *)sk)
  
@@ -262,21 +762,10 @@ index 5cc024b..acb24ab 100644
 +		kfree_skb(skb);
 +}
 +
-+static int pa_refresh_scan(struct hci_dev *hdev, void *data)
-+{
-+	return hci_update_passive_scan_sync(hdev);
-+}
-+
 +static void pa_scan_done(struct hci_dev *hdev)
 +{
-+	struct pa_pinfo *pi = pa_pi(hdev->pa_rx);
-+
-+	if (!pi->owns_scan)
-+		return;
-+	pi->owns_scan = false;
-+	hci_dev_clear_flag(hdev, HCI_PA_SYNC);
-+	if (!pi->past)
-+		hci_cmd_sync_queue(hdev, pa_refresh_scan, NULL, NULL);
++	if (hdev->pa_request.owner == HCI_PA_SOCKET)
++		hci_pa_cancel(hdev, pa_pi(hdev->pa_rx)->acl);
 +}
 +
 +static void pa_rx_stop(struct hci_dev *hdev, int error)
@@ -290,27 +779,11 @@ index 5cc024b..acb24ab 100644
 +	pi = pa_pi(sk);
 +	pa_scan_done(hdev);
 +	WRITE_ONCE(hdev->pa_rx, NULL);
-+	if (pi->pending && !pi->past && hdev_is_powered(hdev))
-+		hci_send_cmd(hdev, HCI_OP_LE_PA_CREATE_SYNC_CANCEL, 0, NULL);
 +
-+	if (hdev_is_powered(hdev)) {
-+		if (pi->past && pi->acl) {
-+			struct hci_cp_le_past_params cp = {
-+				.handle = cpu_to_le16(pi->acl->handle),
-+				.sync_timeout = cpu_to_le16(1000),
-+			};
-+
-+			if (hci_conn_valid(hdev, pi->acl))
-+				hci_send_cmd(hdev, HCI_OP_LE_PAST_PARAMS,
-+					     sizeof(cp), &cp);
-+		}
-+		if (pi->sync != HCI_SYNC_HANDLE_INVALID) {
-+			__le16 handle = cpu_to_le16(pi->sync);
-+
-+			hci_send_cmd(hdev, HCI_OP_LE_PA_TERM_SYNC,
-+				     sizeof(handle), &handle);
-+		}
-+	}
++	if (hdev_is_powered(hdev) &&
++	    hdev->pa_rx_handle != HCI_SYNC_HANDLE_INVALID)
++		hci_pa_queue_terminate(hdev, cpu_to_le16(hdev->pa_rx_handle));
++	hdev->pa_rx_handle = HCI_SYNC_HANDLE_INVALID;
 +	if (pi->acl) {
 +		hci_conn_put(pi->acl);
 +		pi->acl = NULL;
@@ -349,14 +822,13 @@ index 5cc024b..acb24ab 100644
 +		}
 +		past.handle = cpu_to_le16(pi->acl->handle);
 +	}
-+	pi->pending = true;
 +	hci_dev_unlock(hdev);
 +
 +	if (pi->past) {
-+		err = __hci_cmd_sync_status(hdev, HCI_OP_LE_PAST_PARAMS,
-+					    sizeof(past), &past, HCI_CMD_TIMEOUT);
++		err = hci_pa_past_sync(hdev, sk, &past);
 +		hci_dev_lock(hdev);
-+		if (!err && hdev->pa_rx == sk && pi->pending)
++		if (!err && hdev->pa_request.requester == sk &&
++		    hdev->pa_request.armed)
 +			pa_notify(sk, BT_PA_LISTENING, NULL, 0);
 +		hci_dev_unlock(hdev);
 +		return err;
@@ -367,14 +839,7 @@ index 5cc024b..acb24ab 100644
 +	if (err)
 +		return err;
 +
-+	hci_dev_lock(hdev);
-+	if (hdev->pa_rx != sk) {
-+		hci_dev_unlock(hdev);
-+		return -ECANCELED;
-+	}
-+	hci_dev_unlock(hdev);
-+	return __hci_cmd_sync_status(hdev, HCI_OP_LE_PA_CREATE_SYNC,
-+				     sizeof(cp), &cp, HCI_CMD_TIMEOUT);
++	return hci_pa_start_sync(hdev, sk, &cp, 0);
 +}
 +
 +static int pa_select_sync(struct hci_dev *hdev, void *data)
@@ -389,7 +854,7 @@ index 5cc024b..acb24ab 100644
 +		hci_dev_unlock(hdev);
 +		return -ECANCELED;
 +	}
-+	cp.handle = cpu_to_le16(pi->sync);
++	cp.handle = cpu_to_le16(hdev->pa_rx_handle);
 +	cp.subevent = pi->subevent;
 +	hci_dev_unlock(hdev);
 +	err = __hci_cmd_sync_status(hdev, HCI_OP_LE_PA_SELECT, sizeof(cp),
@@ -415,8 +880,12 @@ index 5cc024b..acb24ab 100644
 +
 +	if (err) {
 +		hci_dev_lock(hdev);
-+		if (hdev->pa_rx == sk)
++		if (hdev->pa_rx == sk) {
++			/* A rejected Create Sync has no procedure to cancel. */
++			if (hdev->pa_request.requester == sk && err != -ETIMEDOUT)
++				hdev->pa_request.armed = false;
 +			pa_rx_stop(hdev, -err);
++		}
 +		hci_dev_unlock(hdev);
 +	}
 +	sock_put(sk);
@@ -441,6 +910,8 @@ index 5cc024b..acb24ab 100644
 +	int err = -EBUSY;
 +
 +	hci_dev_lock(hdev);
++	if (hdev->suspended || mgmt_adv_pending(hdev))
++		goto out;
 +	if (!hdev_is_powered(hdev) || !le_enabled(hdev)) {
 +		err = -ENETDOWN;
 +		goto out;
@@ -451,7 +922,7 @@ index 5cc024b..acb24ab 100644
 +		goto out;
 +	}
 +	if (hdev->pa_rx || hci_dev_test_flag(hdev, HCI_LE_PA_TRAIN) ||
-+	    hci_dev_test_and_set_flag(hdev, HCI_PA_SYNC))
++	    !hci_pa_acquire(hdev, HCI_PA_SOCKET, sk))
 +		goto out;
 +
 +	if (pi->past) {
@@ -464,8 +935,7 @@ index 5cc024b..acb24ab 100644
 +		pi->acl = hci_conn_get(acl);
 +	}
 +
-+	pi->sync = HCI_SYNC_HANDLE_INVALID;
-+	pi->pending = false;
++	hdev->pa_rx_handle = HCI_SYNC_HANDLE_INVALID;
 +	err = pa_queue_rx(hdev, sk, pa_rx_create);
 +	if (err) {
 +		if (pi->acl) {
@@ -473,74 +943,49 @@ index 5cc024b..acb24ab 100644
 +			pi->acl = NULL;
 +		}
 +clear:
-+		hci_dev_clear_flag(hdev, HCI_PA_SYNC);
++		hci_pa_release(hdev);
 +		goto out;
 +	}
 +	sock_hold(sk);
-+	pi->owns_scan = true;
++	WRITE_ONCE(pi->hdev, hdev);
 +	WRITE_ONCE(hdev->pa_rx, sk);
 +out:
 +	hci_dev_unlock(hdev);
 +	return err;
 +}
 +
-+/* Return false for events owned by ISO sockets. */
-+bool pa_rx_event(struct hci_dev *hdev, u8 event, const u8 *p, size_t len)
++/* The core has matched the acquisition or sync handle under hdev->lock. */
++void pa_sync_lost(struct hci_dev *hdev)
 +{
-+	struct pa_pinfo *pi;
-+	struct sock *sk;
-+	bool handled = false;
-+	u16 handle;
++	hdev->pa_rx_handle = HCI_SYNC_HANDLE_INVALID;
++	pa_rx_stop(hdev, ENOLINK);
++}
 +
-+	hci_dev_lock(hdev);
-+	sk = hdev->pa_rx;
-+	if (!sk)
-+		goto out;
-+	pi = pa_pi(sk);
-+	if (event == HCI_EV_LE_PA_SYNC_LOST || event == HCI_EV_LE_PA_REPORT_V2) {
-+		if (len < 2 || pi->sync == HCI_SYNC_HANDLE_INVALID ||
-+		    get_unaligned_le16(p) != pi->sync)
-+			goto out;
-+		handled = true;
-+		if (event == HCI_EV_LE_PA_SYNC_LOST) {
-+			pi->sync = HCI_SYNC_HANDLE_INVALID;
-+			pa_rx_stop(hdev, ENOLINK);
-+		} else if (len >= 10 && p[9] == len - 10 &&
-+			   p[7] == pi->subevent) {
-+			pa_notify(sk, BT_PA_REPORT, p + 2, len - 2);
-+		}
-+		goto out;
-+	}
++void pa_sync_report(struct hci_dev *hdev, const struct hci_ev_le_pa_report_v2 *ev)
++{
++	struct sock *sk = hdev->pa_rx;
 +
-+	if (!pi->pending)
-+		goto out;
-+	if (pi->past) {
-+		if (event != HCI_EV_LE_PAST_RECEIVED_V2 || len != 23 ||
-+		    !hci_conn_valid(hdev, pi->acl) ||
-+		    get_unaligned_le16(p + 1) != pi->acl->handle)
-+			goto out;
-+		handle = get_unaligned_le16(p + 5);
-+	} else {
-+		if (event != HCI_EV_LE_PA_SYNC_ESTABLISHED_V2 || len != 19)
-+			goto out;
-+		handle = get_unaligned_le16(p + 1);
-+	}
++	/* Reports may precede completion of LE Set Periodic Sync Subevent. */
++	if (sk->sk_state == BT_CONNECTED && ev->subevent == pa_pi(sk)->subevent)
++		pa_notify(sk, BT_PA_REPORT, &ev->tx_power,
++			  sizeof(*ev) - sizeof(ev->sync_handle) + ev->length);
++}
 +
-+	handled = true;
-+	pi->pending = false;
++void pa_sync_established(struct hci_dev *hdev, u8 status, u16 handle, u8 count)
++{
++	struct sock *sk = hdev->pa_rx;
++
 +	pa_scan_done(hdev);
-+	if (*p) {
-+		pa_rx_stop(hdev, bt_to_errno(*p));
-+		goto out;
++	if (status) {
++		pa_rx_stop(hdev, bt_to_errno(status));
++		return;
 +	}
-+	pi->sync = handle;
-+	if (pi->subevent >= p[len - 4])
++
++	hdev->pa_rx_handle = handle;
++	if (pa_pi(sk)->subevent >= count)
 +		pa_rx_stop(hdev, EINVAL);
 +	else if (pa_queue_rx(hdev, sk, pa_select_sync))
 +		pa_rx_stop(hdev, EIO);
-+out:
-+	hci_dev_unlock(hdev);
-+	return handled;
 +}
 +
 +static int pa_response_sync(struct hci_dev *hdev, void *data)
@@ -554,7 +999,7 @@ index 5cc024b..acb24ab 100644
 +		hci_dev_unlock(hdev);
 +		return -ECANCELED;
 +	}
-+	put_unaligned_le16(pa_pi(sk)->sync, cp);
++	put_unaligned_le16(hdev->pa_rx_handle, cp);
 +	hci_dev_unlock(hdev);
 +	memcpy(cp + 2, skb->data, skb->len);
 +	return __hci_cmd_sync_status(hdev, HCI_OP_LE_PA_RESPONSE,
@@ -606,7 +1051,7 @@ index 5cc024b..acb24ab 100644
 +	if (hcon->type == LE_LINK && hdev->pa_rx) {
 +		struct pa_pinfo *pi = pa_pi(hdev->pa_rx);
 +
-+		if (pi->acl == hcon && pi->sync == HCI_SYNC_HANDLE_INVALID)
++		if (pi->acl == hcon && hdev->pa_rx_handle == HCI_SYNC_HANDLE_INVALID)
 +			pa_rx_stop(hdev, ENOTCONN);
 +	}
 +}
@@ -619,7 +1064,7 @@ index 5cc024b..acb24ab 100644
  /* The socket which has the train of a controller, with hdev->lock held */
  static struct sock *pa_train_sk(struct hci_dev *hdev)
  {
-@@ -149,6 +528,7 @@ static void pa_train_end(struct hci_dev *hdev, u8 reason, bool remove)
+@@ -198,6 +519,7 @@ static void pa_train_end(struct hci_dev *hdev, u8 reason, bool remove)
  
  	hci_dev_lock(hdev);
  
@@ -627,7 +1072,7 @@ index 5cc024b..acb24ab 100644
  	if (!hci_dev_test_flag(hdev, HCI_LE_PA_TRAIN)) {
  		hci_dev_unlock(hdev);
  		return;
-@@ -255,8 +635,8 @@ static int pa_start_sync(struct hci_dev *hdev, void *data)
+@@ -377,8 +699,8 @@ static int pa_start_sync(struct hci_dev *hdev, void *data)
  
  	adv = hci_add_per_instance(hdev, PA_INSTANCE, pi->sid,
  				   MGMT_ADV_FLAG_SEC_1M, 0, NULL,
@@ -638,7 +1083,7 @@ index 5cc024b..acb24ab 100644
  	if (IS_ERR(adv)) {
  		hci_dev_unlock(hdev);
  		return PTR_ERR(adv);
-@@ -382,7 +762,7 @@ static int pa_start(struct sock *sk, struct hci_dev *hdev)
+@@ -513,7 +835,7 @@ static int pa_start(struct sock *sk, struct hci_dev *hdev)
  	}
  
  	/* One train on a controller, and nothing else which advertises */
@@ -647,7 +1092,7 @@ index 5cc024b..acb24ab 100644
  		err = -EBUSY;
  		goto unlock;
  	}
-@@ -418,14 +798,12 @@ static int pa_sock_connect(struct socket *sock, struct sockaddr_unsized *addr,
+@@ -561,18 +883,12 @@ static int pa_sock_connect(struct socket *sock, struct sockaddr_unsized *addr,
  	struct hci_dev *hdev;
  	int err;
  
@@ -655,24 +1100,24 @@ index 5cc024b..acb24ab 100644
 +	if (!addr || alen < sizeof(*sa) || addr->sa_family != AF_BLUETOOTH)
  		return -EINVAL;
  
+ 	if (!bdaddr_type_is_le(sa->pa_bdaddr_type) || sa->pa_sid > 0x0f)
+ 		return -EINVAL;
+ 
 -	/* The synchronization to the train of a remote device is not
 -	 * supported.
 -	 */
 -	if (bacmp(&sa->pa_bdaddr, BDADDR_ANY))
 -		return -EOPNOTSUPP;
-+	if (bacmp(&sa->pa_bdaddr, BDADDR_ANY) &&
-+	    !bdaddr_type_is_le(sa->pa_bdaddr_type))
-+		return -EINVAL;
- 
- 	lock_sock(sk);
- 
-@@ -440,13 +818,15 @@ static int pa_sock_connect(struct socket *sock, struct sockaddr_unsized *addr,
+-
+ 	/* A train keeps all other advertising off, which MGMT allows only
+ 	 * to a trusted socket.
+ 	 */
+@@ -592,12 +908,14 @@ static int pa_sock_connect(struct socket *sock, struct sockaddr_unsized *addr,
  		goto done;
  	}
  
 +	pa_pi(sk)->peer = *sa;
 +	pa_pi(sk)->receiver = bacmp(&sa->pa_bdaddr, BDADDR_ANY) != 0;
- 	pa_pi(sk)->hdev = hdev;
  	sk->sk_state = BT_CONNECT;
  
  	/* hdev->lock is taken before the lock of a socket */
@@ -683,8 +1128,8 @@ index 5cc024b..acb24ab 100644
  
  	lock_sock(sk);
  
-@@ -498,9 +878,51 @@ done:
- 	return err;
+@@ -669,9 +987,51 @@ static bool pa_adv_data_valid(const u8 *data, u8 len)
+ 	return true;
  }
  
 +static int pa_sock_getsockopt(struct socket *sock, int level, int optname,
@@ -736,7 +1181,7 @@ index 5cc024b..acb24ab 100644
  	    params->min_interval < 0x0006 ||
  	    params->min_interval > params->max_interval)
  		return false;
-@@ -521,14 +943,18 @@ static bool pa_params_valid(const struct bt_pa_params *params)
+@@ -692,14 +1052,18 @@ static bool pa_params_valid(const struct bt_pa_params *params)
  static int pa_sock_setsockopt(struct socket *sock, int level, int optname,
  			      sockptr_t optval, unsigned int optlen)
  {
@@ -756,35 +1201,40 @@ index 5cc024b..acb24ab 100644
  	lock_sock(sk);
  
  	/* The train is started with what was set before connect() */
-@@ -538,8 +964,20 @@ static int pa_sock_setsockopt(struct socket *sock, int level, int optname,
+@@ -709,9 +1073,21 @@ static int pa_sock_setsockopt(struct socket *sock, int level, int optname,
  	}
  
  	switch (optname) {
 +	case BT_PA_RX:
-+		if (optlen != sizeof(rx))
++		if (optlen != sizeof(rx)) {
 +			err = -EINVAL;
-+		else if (copy_from_sockptr(rx, optval, sizeof(rx)))
++		} else if (copy_from_sockptr(rx, optval, sizeof(rx))) {
 +			err = -EFAULT;
-+		else if (rx[0] > 127 || rx[1] > 1)
++		} else if (rx[0] > 127 || rx[1] > 1) {
 +			err = -EINVAL;
-+		else {
++		} else {
 +			pa_pi(sk)->subevent = rx[0];
 +			pa_pi(sk)->past = rx[1];
 +		}
 +		break;
  	case BT_PA_PARAMS:
--		if (optlen < sizeof(params)) {
-+		if (optlen < offsetof(struct bt_pa_params, adv_min_interval)) {
+-		/* Longer for fields added later, which are 0 then */
+-		if (optlen < sizeof(params) || optlen > PAGE_SIZE) {
++		if (optlen < offsetof(struct bt_pa_params, adv_min_interval) ||
++		    optlen > PAGE_SIZE) {
  			err = -EINVAL;
  			break;
  		}
-@@ -549,6 +987,18 @@ static int pa_sock_setsockopt(struct socket *sock, int level, int optname,
+@@ -721,6 +1097,21 @@ static int pa_sock_setsockopt(struct socket *sock, int level, int optname,
  		if (err)
  			break;
  
 +		if (params.version == BT_PA_PARAMS_VERSION_1) {
-+			params.adv_min_interval = 0;
-+			params.adv_max_interval = 0;
++			/* v4 requires zeros beyond the v1 layout. */
++			if (params.adv_min_interval || params.adv_max_interval) {
++				err = -E2BIG;
++				break;
++			}
 +		} else if (params.version != BT_PA_PARAMS_VERSION_2 ||
 +			   optlen < sizeof(params) ||
 +			   params.adv_min_interval < 0x20 ||
@@ -797,7 +1247,7 @@ index 5cc024b..acb24ab 100644
  		if (!pa_params_valid(&params)) {
  			err = -EINVAL;
  			break;
-@@ -589,6 +1039,10 @@ static void pa_send_destroy(struct hci_dev *hdev, void *data, int err)
+@@ -766,6 +1157,10 @@ static void pa_send_destroy(struct hci_dev *hdev, void *data, int err)
  {
  	struct sk_buff *skb = data;
  
@@ -808,7 +1258,7 @@ index 5cc024b..acb24ab 100644
  	clear_bit(BT_SK_SUSPEND, &bt_sk(skb->sk)->flags);
  
  	/* Wakes up the sender */
-@@ -717,7 +1171,9 @@ static int pa_sock_sendmsg(struct socket *sock, struct msghdr *msg,
+@@ -897,7 +1292,9 @@ static int pa_sock_sendmsg(struct socket *sock, struct msghdr *msg,
  		err = -ENOTCONN;
  	} else {
  		num_subevents = pi->params.num_subevents;
@@ -819,7 +1269,7 @@ index 5cc024b..acb24ab 100644
  			max = 1 + HCI_MAX_PER_ADV_SUBEVENT_DATA_LEN;
  		else
  			max = HCI_MAX_PER_AD_LENGTH;
-@@ -745,7 +1201,14 @@ static int pa_sock_sendmsg(struct socket *sock, struct msghdr *msg,
+@@ -925,7 +1322,14 @@ static int pa_sock_sendmsg(struct socket *sock, struct msghdr *msg,
  		return PTR_ERR(skb);
  	}
  
@@ -835,7 +1285,7 @@ index 5cc024b..acb24ab 100644
  		if (!pa_subevent_data_valid(&pi->params, skb->data, skb->len)) {
  			pa_send_destroy(hdev, skb, -EINVAL);
  			return -EINVAL;
-@@ -759,7 +1222,7 @@ static int pa_sock_sendmsg(struct socket *sock, struct msghdr *msg,
+@@ -939,7 +1343,7 @@ static int pa_sock_sendmsg(struct socket *sock, struct msghdr *msg,
  	hci_dev_lock(hdev);
  
  	/* The train may have ended meanwhile */
@@ -844,16 +1294,31 @@ index 5cc024b..acb24ab 100644
  		err = hci_cmd_sync_queue(hdev, func, skb, pa_send_destroy);
  	else
  		err = -ENOTCONN;
-@@ -785,7 +1248,7 @@ static int pa_sock_recvmsg(struct socket *sock, struct msghdr *msg,
- 	num_subevents = pa_pi(sk)->params.num_subevents;
+@@ -954,7 +1358,8 @@ static int pa_sock_sendmsg(struct socket *sock, struct msghdr *msg,
+ 	return len;
+ }
+ 
+-/* Only the controller of a train with subevents sends events to the socket.
++/* PAST signals BT_PA_LISTENING before a transfer completes.
++ * Only advertiser trains with subevents produce receive events.
+  * The parameters do not change anymore once the train has started, and what
+  * the socket has received stays readable after the end of the train.
+  */
+@@ -966,9 +1371,11 @@ static int pa_sock_recvmsg(struct socket *sock, struct msghdr *msg,
+ 
+ 	lock_sock(sk);
+ 
+-	if (sk->sk_state != BT_CONNECTED && sk->sk_state != BT_CLOSED)
++	if (sk->sk_state != BT_CONNECTED && sk->sk_state != BT_CLOSED &&
++	    !(sk->sk_state == BT_CONNECT && pa_pi(sk)->receiver &&
++	      pa_pi(sk)->past))
+ 		err = -ENOTCONN;
+-	else if (!pa_pi(sk)->params.num_subevents)
++	else if (!pa_pi(sk)->receiver && !pa_pi(sk)->params.num_subevents)
+ 		err = -EOPNOTSUPP;
+ 
  	release_sock(sk);
- 
--	if (!num_subevents)
-+	if (!num_subevents && !pa_pi(sk)->receiver)
- 		return -EOPNOTSUPP;
- 
- 	return bt_sock_recvmsg(sock, msg, len, flags);
-@@ -803,6 +1266,9 @@ static int pa_sock_release(struct socket *sock)
+@@ -991,6 +1398,9 @@ static int pa_sock_release(struct socket *sock)
  	if (hdev) {
  		hci_dev_lock(hdev);
  
@@ -863,7 +1328,7 @@ index 5cc024b..acb24ab 100644
  		/* The train ends with its socket */
  		if (pa_pi(sk)->train)
  			pa_train_stop(sk);
-@@ -882,6 +1348,7 @@ static const struct proto_ops pa_sock_ops = {
+@@ -1070,6 +1480,7 @@ static const struct proto_ops pa_sock_ops = {
  	.socketpair	= sock_no_socketpair,
  	.shutdown	= sock_no_shutdown,
  	.setsockopt	= pa_sock_setsockopt,
@@ -871,7 +1336,7 @@ index 5cc024b..acb24ab 100644
  };
  
  static const struct net_proto_family pa_sock_family_ops = {
-@@ -919,6 +1386,7 @@ int pa_init(void)
+@@ -1107,6 +1518,7 @@ int pa_init(void)
  
  	BT_INFO("PA socket layer initialized");
  
@@ -879,7 +1344,7 @@ index 5cc024b..acb24ab 100644
  	inited = true;
  
  	return 0;
-@@ -929,6 +1397,7 @@ int pa_exit(void)
+@@ -1117,6 +1529,7 @@ int pa_exit(void)
  	if (!inited)
  		return -EALREADY;
  
