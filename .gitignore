@@ -12,3 +12,7 @@ __pycache__/
 
 # Local NCS build outputs
 /app/build*/
+
+# Local PA socket tools
+/host/cli/pawr
+/host/cli/test-cli

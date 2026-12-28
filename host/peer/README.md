@@ -1,67 +1,51 @@
-# Test PAwR on Linux with two controllers
+# Two-controller PAwR test
 
-Use a second DK or USB dongle to advertise and the first DK to respond.
-Both controllers need PAwR support. Run the [patched Linux kernel and
-BlueZ](../README.md) on both sides. The commands below run in bluetoothctl.
+Use the [standalone CLI and patched Linux kernel](../README.md) on both
+sides. For two DKs, start a separate guest per J-Link serial with
+`DK_SERIAL=YOUR_DK_SERIAL ./dk-vm interactive`. Each guest uses hci0.
+On a shared system use distinct indices. The commands below assume two
+single-controller guests.
 
-## Select the controllers
+Run `pawr list`, `pawr power on` and `pawr capabilities` in each guest.
+Check the advertiser and responder flags. For a native system also run
+`pawr enable` once before starting sessions.
 
-- **Two DKs** — Open two terminals in the prepared lab. Run
-  `DK_SERIAL=YOUR_DK_SERIAL ./dk-vm interactive` in each, using a different
-  [DK serial number](../README.md#single-dk-smoke-test) for each guest.
-  After `READY`, start `bluetoothctl` in both guests.
-- **USB dongle** — Use a patched Linux system with the dongle attached
-  through `btusb`. The [firmware guide](../../app/README.md) covers USB and
-  UART setup. The `dk-vm` helper expects a DK with a J-Link serial port.
+## Advertiser
 
-If both controllers share one Linux system, open two bluetoothctl sessions.
-In each session run `list`, then `select ADDRESS` for the intended local
-controller. Run these commands on both sides and check the selected address
-and supported roles.
-
-```text
-power on
-show
-pawr.capabilities
+```sh
+pawr -d 100 start 1 160 2 64 8 32 4 020106
 ```
 
-## Start the advertiser
+After `advertising`, type `data 0 0 4 020106` at the same terminal.
 
-On the second DK or dongle, start a 200 ms train with SID 1. Wait for
-`advertising` before setting the payload for subevent 0.
+## Responder
 
-```text
-pawr.start 1 160 2 64 8 32 4 020106
-pawr.status
-pawr.data 0 0 4 020106
+Replace the address and type with the advertiser's over-the-air identity.
+
+```sh
+pawr sync 12:34:56:78:9A:BC public 1 0 direct 1 010203
 ```
 
-## Synchronize the responder
+Check for `synchronized` and reports containing `data=020106`. Confirm
+`response subevent=0 slot=1 status=0 data=010203` on the advertiser.
+Type `stats 0 1` on the advertiser and `stats` on the responder. Type
+`stop` in both terminals before swapping roles. A queued write alone
+does not establish that the reply reached the other radio.
 
-On the first DK, replace `ADDRESS` with the advertiser's over-the-air
-address. Use `random` instead of `public` for a random address. If unsure,
-run `scan le` on the responder, identify the advertiser and run `scan off`
-before synchronizing.
+## Optional RAM peer
 
-```text
-pawr.sync ADDRESS public 1 0 direct
-pawr.status
+[main.c](main.c) is a separate Zephyr test advertiser. It uses SID 5 and
+echoes its reply counter and last three bytes on subevent zero. With
+that image already running, use the following inside the single-DK guest,
+substituting the verified random identity of your lab peer.
+
+```sh
+timeout 60 test-responder 12:34:56:78:9A:BC direct
+timeout 60 test-responder 12:34:56:78:9A:BC past
 ```
 
-Wait for `synchronized` and a report containing `020106`. Send one reply
-in slot 1.
-
-```text
-pawr.reply 1 once 010203
-```
-
-Check the **advertiser** terminal for `010203` in slot 1. Then run
-`pawr.reply 1 repeat 040506` on the responder and confirm that the
-advertiser receives multiple `040506` replies. A locally accepted reply
-alone does not confirm radio delivery.
-
-## Swap roles
-
-Run `pawr.clear` and `pawr.stop` on the responder, then `pawr.stop` on
-the advertiser. Repeat the test with the controllers swapped and use the
-new advertiser's address. Stop both sessions before exiting.
+Run one mode at a time while the peer is active. The second opens a
+temporary LE link with the guest's `pa-link` helper for the transfer.
+The script submits 40 event-specific replies and checks the peer's
+counter and last echo. The peer services the watchdog for a bounded test
+window. These hardware checks are separate from the VM smoke test.

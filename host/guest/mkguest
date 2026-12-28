@@ -3,8 +3,12 @@ set -euo pipefail
 cd "$(dirname "$0")"
 root=$(mktemp -d "$PWD/root.XXXXXX")
 trap 'rm -rf "$root"' EXIT
-mkdir -p "$root"/{bin,dev,etc,proc,sys,tmp,run/dbus,var/lib/bluetooth,root,lib64}
-for p in deps/usr/bin/busybox /usr/bin/{dbus-daemon,dbus-send} bluez/{src/bluetoothd,client/bluetoothctl,tools/{btattach,mgmt-tester},emulator/btvirt,monitor/btmon} "$@"; do
+mkdir -p "$root"/{bin,dev,etc,proc,sys,tmp,run,root,lib64}
+cc -O2 -Wall -Wextra -o "$root/pa-abi-test" pa-abi-test.c
+make -C cli LINUX=../linux pawr test-cli
+cc -O2 -Wall -Wextra -o "$root/hci-uart" hci-uart.c
+cc -O2 -Wall -Wextra -o "$root/pa-link" pa-link.c
+for p in "$root/pa-link" cli/pawr cli/test-cli "$root/pa-abi-test" "$root/hci-uart" deps/usr/bin/busybox "$@"; do
  cp -L "$p" "$root/bin/"
  (ldd "$p" 2>/dev/null || true) | awk '/=> \// {print $3} /^\s*\// {print $1}' | while read -r lib; do cp -L --parents "$lib" "$root"; done
 done
@@ -12,7 +16,7 @@ cp -L /lib64/ld-linux-x86-64.so.2 "$root/lib64"
 ln -s busybox "$root/bin/sh"
 echo 'root:x:0:0:root:/root:/bin/sh' > "$root/etc/passwd"
 echo 'root:x:0:' > "$root/etc/group"
-cp pawr-controls "$root/bin/"
+cp radio-test test-responder "$root/bin/"
 cp shutdown "$root/shutdown"; chmod +x "$root/shutdown"
 cp init "$root/init"; chmod +x "$root/init"
 (cd "$root"; find . -print0 | cpio --null -o -H newc --owner=0:0 2>/dev/null | gzip -1) > guest.gz

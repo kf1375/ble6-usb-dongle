@@ -1,6 +1,6 @@
 # BLE 6 dongle firmware
 
-The Nordic SoftDevice Controller runs on the radio SoC. Linux and BlueZ handle
+The Nordic SoftDevice Controller runs on the radio SoC. The host handles
 pairing, bonding, GATT and application profiles. This is an LE-only adapter.
 Both builds enable scanning and advertising, six central and two peripheral
 connection slots, LE 1M and LE 2M PHYs, 251-byte data length, two extended
@@ -19,32 +19,11 @@ while retaining LE 2M for secondary advertising and connections.
 
 ## Experimental Linux PAwR support
 
-The firmware exposes standard HCI commands. Linux owns all train and
-response state. The PAwR commands below require the local experimental
-Linux and BlueZ patches. Stock BlueZ 5.88 does not provide this menu.
-
-With the patched daemon running, select the intended controller and try
-the following in the patched `bluetoothctl`. This example uses a 200 ms
-train, two subevents and four response slots.
-
-```text
-power on
-pawr.start 1 160 2 64 8 32 4 020106
-pawr.data 0 0 4 020106
-pawr.data 1 0 4 020104
-pawr.status
-pawr.stop
-```
-
-The train continues after the client exits. Stop it explicitly before
-other advertising or switching roles. The example uses generic test
-bytes. A successful command means the daemon accepted the request.
-Check response reports on the advertiser and payloads at the peer to
-verify delivery. The default Nordic advertising buffer allows 73 bytes
-per subevent. The experimental socket supports one train per adapter.
-
-The [Linux lab guide](../host/README.md) covers the VM, responder,
-PAST and patch sources.
+The firmware exposes standard HCI commands. The [standalone CLI](../host/README.md)
+uses experimental Linux PA sockets for both roles. The default Nordic
+advertising buffer allows 73 bytes per subevent in this configuration.
+The socket supports one PA train per adapter. Verify reception at the peer
+before treating a queued send as delivered.
 
 ## Build
 
@@ -78,11 +57,12 @@ hardware flow control for VCOM1 in the DK board controller settings
 ```sh
 west flash -d "$APP/build_dk"
 nrfutil device list
-sudo btattach -B /dev/ttyACM1 -P h4 -S 1000000
+cc -O2 "$APP/../host/guest/hci-uart.c" -o "$APP/build_dk/hci-uart"
+sudo "$APP/build_dk/hci-uart" /dev/ttyACM1
 ```
 
-Replace `/dev/ttyACM1` with the port marked `vcom: 1` for your DK. Leave `btattach`
-running and use another terminal for BlueZ. Stop it with Ctrl+C to detach.
+Replace `/dev/ttyACM1` with the port marked `vcom: 1` for your DK. Leave the helper
+running and use another terminal for the CLI. Stop it with Ctrl+C to detach.
 This exercises the BLE controller and host integration. The debugger bridge
 cannot test native USB enumeration, USB throughput or the custom RF circuit.
 
@@ -113,22 +93,10 @@ for X2. Check oscillator startup and frequency offset on the assembled PCB.
 
 ## Linux bring-up
 
-Run `sudo btmon` in a separate terminal before attaching the controller.
-Use `bluetoothctl` interactively and select the new controller address from
-`list` so the computer's built-in radio does not mask a failure.
-
-```text
-list
-select <controller-address>
-power on
-show
-scan le
-scan off
-```
-
-Confirm LE support and a stable nonzero address with `sudo btmgmt info`.
-Pair a known test peripheral, read and write a characteristic, subscribe to
-notifications and reconnect after a power cycle. Test `advertise on` with
-a second scanner, then `advertise off`. Verify concurrent connections,
-PHY changes and data lengths in the HCI trace. On the PCB, repeat after
+Build the [host CLI](../host/README.md) and run `sudo host/cli/pawr list`
+from the repository root. Verify the adapter address and index so a built-in
+radio does not mask a failure. Check the controller command set with
+`sudo host/check-controller hciN`, substituting the verified index.
+Use a patched kernel to exercise [both PAwR roles](../host/peer/README.md).
+Verify address stability across power cycles. On the PCB repeat after
 USB suspend/resume and unplug/replug.

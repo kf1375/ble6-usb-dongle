@@ -9,12 +9,8 @@ import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
-SOURCES = {
-    "linux": ("https://git.kernel.org/pub/scm/linux/kernel/git/bluetooth/bluetooth-next.git",
-              "0c7c851510a20a7151e0df64861ed380f17e07dc"),
-    "bluez": ("https://github.com/bluez/bluez.git",
-              "fc302ab6774cbf2ad20bd7a020bb0eff353863de"),
-}
+LINUX_URL = "https://git.kernel.org/pub/scm/linux/kernel/git/bluetooth/bluetooth-next.git"
+LINUX_COMMIT = "0c7c851510a20a7151e0df64861ed380f17e07dc"
 
 
 def patches(lab):
@@ -46,23 +42,24 @@ def main():
         raise SystemExit("usage: prepare.py NEW_DIRECTORY")
     lab = Path(sys.argv[1]).resolve()
     shutil.copytree(HERE / "guest", lab)
+    shutil.copytree(HERE / "cli", lab / "cli",
+                    ignore=shutil.ignore_patterns("pawr", "test-cli"))
+    shutil.copy2(HERE / "peer/test-responder", lab)
     series = list(patches(lab))
-    for name, (url, revision) in SOURCES.items():
-        repo = lab / name
-        subprocess.run(["git", "init", "-q", repo], check=True)
+    repo = lab / "linux"
+    subprocess.run(["git", "init", "-q", repo], check=True)
 
-        def git(*args):
-            subprocess.run(["git", *args], cwd=repo, check=True)
+    def git(*args):
+        subprocess.run(["git", *args], cwd=repo, check=True)
 
-        git("remote", "add", "origin", url)
-        git("fetch", "--depth=1", "origin", revision)
-        git("checkout", "--detach", revision)
-        if name == "linux":
-            for patch in series:
-                git("apply", patch)
-        for patch in sorted((HERE / "patches").glob(f"{name}-*.patch")):
-            git("apply", patch)
-        git("diff", "--check")
+    git("remote", "add", "origin", LINUX_URL)
+    git("fetch", "--depth=1", "origin", LINUX_COMMIT)
+    git("checkout", "--detach", LINUX_COMMIT)
+    for patch in series:
+        git("apply", patch)
+    for patch in sorted((HERE / "patches").glob("linux-*.patch")):
+        git("apply", patch)
+    git("diff", "--check")
     print(f"Sources ready in {lab}")
 
 

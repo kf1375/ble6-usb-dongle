@@ -10,48 +10,20 @@ mount -t devpts devpts /dev/pts
 exec </dev/console >/dev/console 2>&1
 uname -a
 cat /proc/cmdline
-if grep -qw tests /proc/cmdline; then
- timeout 480 mgmt-tester -q >/tmp/results 2>&1
- cat /tmp/results
- grep -i ' Failed ' /tmp/results
- poweroff -f
-fi
-echo '<busconfig><type>system</type><listen>unix:path=/run/dbus/system_bus_socket</listen><auth>EXTERNAL</auth><policy context="default"><allow user="root"/><allow own="*"/><allow send_destination="*"/><allow receive_sender="*"/></policy></busconfig>' >/etc/bus.conf
-tr -d '-' </proc/sys/kernel/random/uuid >/etc/machine-id
-export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket
-dbus-daemon --config-file=/etc/bus.conf --fork
 if grep -qw radio /proc/cmdline; then
  sleep 3
- ls -l /dev/ttyACM*
- btmon >/tmp/radio-trace 2>&1 &
- export mon=$!
- btattach -B /dev/ttyACM1 -P h4 -S 1000000 &
-else
- BTDEV_PAWR=1 btvirt -l2 &
+ hci-uart /dev/ttyACM1 &
+ sleep 2
 fi
-sleep 1
-bluetoothd -n -E --kernel=8268b0a5-0073-4844-8342-88faa9d82204 >/tmp/daemon 2>&1 &
-sleep 2
-tail /tmp/daemon
-timeout 5 bluetoothctl list
-# Route guest shutdown commands through the same cleanup as shell exit.
+pawr list
+pawr enable || exec /shutdown
 for cmd in poweroff halt reboot; do
  ln -sf /shutdown "/bin/$cmd"
 done
 echo READY
-# Exercise shutdown with an active train and no explicit stop by the client.
-if grep -qw shutdown-test /proc/cmdline; then
- bluetoothctl power on
- sleep 1
- bluetoothctl pawr.start 1 160 2 64 8 32 4 020106
- sleep 1
- bluetoothctl pawr.data 0 0 4 020106
- bluetoothctl pawr.data 1 0 4 020104
- sleep 2
- bluetoothctl pawr.status
+if grep -qw smoke /proc/cmdline; then
+ pa-abi-test && test-cli && echo 'PAWR TEST PASSED'
 fi
-if grep -qw controls /proc/cmdline; then /bin/pawr-controls; fi
-if grep -qw radio-test /proc/cmdline; then /bin/radio-test; fi
-if grep -qw smoke /proc/cmdline && ! grep -qw radio /proc/cmdline; then /bin/smoke; fi
+if grep -qw radio-test /proc/cmdline && grep -qw radio /proc/cmdline; then /bin/radio-test; fi
 if grep -qw interactive /proc/cmdline; then setsid cttyhack sh; fi
 exec /shutdown

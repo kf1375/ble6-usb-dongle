@@ -10,8 +10,8 @@ for d in /sys/bus/usb/devices/*; do
     serial=$(cat "$d/serial")
     [[ ${serial##+(0)} == "${DK_SERIAL##+(0)}" ]] || continue
     for port in "$d":*/tty/ttyACM*; do
-        if [[ -d "$port" ]] && pgrep -af "^([^ ]*/)?btattach .*/dev/${port##*/}( |$)"; then
-            echo "Stop the DK's btattach session before USB passthrough." >&2
+        if [[ -d "$port" ]] && command -v fuser >/dev/null && fuser -s "/dev/${port##*/}"; then
+            echo "Close the serial session on /dev/${port##*/} before USB passthrough." >&2
             exit 1
         fi
     done

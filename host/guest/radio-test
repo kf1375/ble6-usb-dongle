@@ -1,43 +1,17 @@
 #!/bin/sh
-set -x
-bluetoothctl power on
-sleep 1
-bluetoothctl show |head -9
-bluetoothctl --timeout 5 scan le >/tmp/scan
-grep -oE 'Device ([a-fA-F0-9]{2}:){5}[a-fA-F0-9]{2}' /tmp/scan |sort -u |wc -l
-bluetoothctl pawr.status
-bluetoothctl pawr.start 1 160 2 64 8 32 4 020106
-sleep 1
-bluetoothctl pawr.status
-bluetoothctl pawr.data 0 0 4 020106
-bluetoothctl pawr.data 1 0 4 020104
-# Both overlapping train requests and invalid subevents should fail.
-bluetoothctl pawr.start 2 160 2 64 8 32 4
-bluetoothctl pawr.data 2 0 4 020106
-sleep 2
-bluetoothctl --timeout 4 scan le >/tmp/scan
-grep -oE 'Device ([a-fA-F0-9]{2}:){5}[a-fA-F0-9]{2}' /tmp/scan |sort -u |wc -l
-bluetoothctl pawr.status
-bluetoothctl pawr.stop
-sleep 1
-bluetoothctl pawr.status
-bluetoothctl pawr.sync 00:AA:01:00:00:00 public 1 0 direct
-sleep 2
-bluetoothctl pawr.status
-bluetoothctl pawr.stop
-sleep 1
-bluetoothctl pawr.start 2 160 1 64 8 32 4
-sleep 1
-bluetoothctl pawr.status
-bluetoothctl pawr.stop
-sleep 1
-{ echo 'advertise on'; sleep 2; echo 'advertise off'; sleep 1; echo quit; } | bluetoothctl >/tmp/normal
-grep -Ei 'Advertis.*(registered|unregistered|fail)|Failed to register' /tmp/normal
-bluetoothctl power off
-kill -INT "$mon"
-sleep 1
-grep -A2 -E 'LE Set Periodic Advertising (Subevent Data|Parameters).*ncmd' /tmp/radio-trace |head -15
-grep -A2 'LE Set Periodic Advertising Subevent Data.*ncmd' /tmp/radio-trace |grep 'Status:' |sort |uniq -c
-grep -E '0x008[2346]|0x004[045]|0x27\)|PAwR|Subevent Data|Status: (Invalid|Command Disallowed|Unsupported|Too Late|Memory Capacity)' /tmp/radio-trace |tail -45
-grep -c 'LE Set Periodic Advertising Subevent Data' /tmp/radio-trace
-dmesg |grep -Ei 'Bluetooth|ttyACM'|tail -17
+# One DK in the isolated guest. Check submission, not over-the-air delivery.
+set -eu
+pawr power on
+pawr capabilities
+{
+ echo 'data 0 0 4 020106'
+ echo 'data 1 0 4 020104'
+ sleep 2
+ echo 'data 0 0 4 aabbcc'
+ sleep 2
+ echo 'stats 0 1'
+ echo stop
+} | pawr -d 100 start 1 160 2 64 8 32 4 020106 >/tmp/train
+cat /tmp/train
+grep -Eq 'queued=[1-9][0-9]* errors=0' /tmp/train
+echo 'DK SUBMISSION PASSED'

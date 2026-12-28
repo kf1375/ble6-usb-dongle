@@ -1,65 +1,70 @@
 #!/bin/sh
-# Inside the DK VM, with the SRAM peer already advertising.
+# Inside the DK VM with the RAM peer already advertising.
 set -eu
 addr=${1:?Supply the lab peer random identity address}
 mode=${2:-direct}
 case "$mode" in direct|past) ;; *) exit 2 ;; esac
-b() { bluetoothctl "$@"; }
-b power on
-sleep 1
-b pawr.monitor > /tmp/peer-events 2>&1 &
-monitor=$!
+pawr power on
+dir=$(mktemp -d)
 cleanup() {
-    b pawr.stop || true
-    kill "$monitor" 2>/dev/null || true
+    if [ -n "${rx:-}" ]; then kill "$rx" 2>/dev/null || true; fi
+    if [ -n "${link:-}" ]; then kill "$link" 2>/dev/null || true; fi
+    rm -rf "$dir"
 }
 trap cleanup EXIT
-sleep 1
 if [ "$mode" = past ]; then
-    b --timeout 2 scan le >/tmp/peer-scan || true
-    b info "$addr" | grep PAwR-Lab
-    b --timeout 2 connect "$addr"
-    # Let the initial LE connection parameter update finish before replying.
+    pa-link "$addr" random >"$dir/acl" &
+    link=$!
+    for tick in $(seq 1 15); do
+        grep -q 'ACL connected' "$dir/acl" && break
+        sleep 1
+    done
+    grep 'ACL connected' "$dir/acl"
     sleep 6
 fi
-b pawr.sync "$addr" random 5 0 "$mode"
-for i in $(seq 1 15); do
-    if grep -q 'PAwR synchronized' /tmp/peer-events; then break; fi
-    sleep 1
-done
-b pawr.status
-grep -E 'PAwR (synchronized|listening|error)' /tmp/peer-events
-# Reports start with a500, then a 32-bit little endian counter and echo.
-sample() {
-    grep -oE 'PAwR report subevent=0 .*status=0 a500[0-9a-f]{14}' /tmp/peer-events |
-        tail -1 | awk '{print $NF}'
-}
-counter() {
-    h=$(echo "$1" | cut -c5-12)
-    [ "${#h}" -eq 8 ] || return 1
-    echo "$h" | awk '{print "0x" substr($0,7,2) substr($0,5,2) substr($0,3,2) substr($0,1,2)}'
-}
-sleep 1
-first=$(sample)
-echo "Initial report $first"
-base=$(counter "$first")
-b pawr.reply 1 once 010203
-sleep 2
-one=$(sample)
-echo "One-shot report $one"
-after=$(counter "$one")
-[ "$((after - base))" -eq 1 ] && [ "${one#????????????}" = 010203 ] || exit 1
-b pawr.reply 1 repeat 040506
-sleep 2
-b pawr.clear
-sleep 1
-many=$(sample)
-echo "Repeat report $many"
-end=$(counter "$many")
-[ "$((end - after))" -ge 2 ] && [ "${many#????????????}" = 040506 ] || exit 1
-lines=$(grep -c 'PAwR report subevent=0' /tmp/peer-events)
-sleep 1
-[ "$(sample)" = "$many" ]
-[ "$(grep -c 'PAwR report subevent=0' /tmp/peer-events)" -gt "$lines" ]
-b pawr.stats
+mkfifo "$dir/commands" "$dir/events"
+exec 3<>"$dir/commands"
+pawr sync "$addr" random 5 0 "$mode" <&3 >"$dir/events" &
+rx=$!
+# The peer embeds its cumulative reply count and last three response bytes.
+# Submit exactly 40 event-specific writes and wait for confirmation.
+sent=0
+confirmed=0
+drain=0
+finished=0
+while read -r kind event sub status payload; do
+    echo "$kind $event $sub $status $payload"
+    [ "$finished" = 0 ] || continue
+    [ "$kind" = report ] && [ "$status" = status=0 ] || continue
+    event=${event#event=}
+    data=${payload#data=a500}
+    [ "${#data}" = 14 ] || exit 1
+    # Decode the peer's little-endian uint32 counter.
+    rest=$data
+    count=0
+    for shift in 0 8 16 24; do
+        next=${rest#??}
+        byte=${rest%"$next"}
+        count=$((count | (0x$byte << shift)))
+        rest=$next
+    done
+    if [ "$sent" = 0 ]; then base=$count; fi
+    if [ "$sent" = 40 ]; then
+        # Allow queued reports to drain even if the last response was lost.
+        drain=$((drain+1))
+        if [ "$rest" != "$reply" ] && [ "$drain" -lt 10 ]; then continue; fi
+        received=$(((count-base) & 0xffffffff))
+        echo "Peer received $received/$sent replies, last echo=$rest expected=$reply"
+        if [ "$received" = "$sent" ] && [ "$rest" = "$reply" ]; then confirmed=1; fi
+        finished=1
+        echo stop >&3
+        continue
+    fi
+    sent=$((sent+1))
+    reply=$(printf '%02x%02x%02x' "$((event%256))" "$((event/256))" "$sent")
+    echo "reply $event 0 0 1 $reply" >&3
+done <"$dir/events"
+wait "$rx"
+rx=
+[ "$confirmed" = 1 ]
 echo "PAwR $mode radio test passed"
